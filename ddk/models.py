@@ -19,6 +19,24 @@ class LoadedModel:
     device: str
     dtype: str
     num_layers: int
+    hub_generation_config: dict  # the model's published defaults, replaced at load time
+
+
+def clean_generation_config(hub_config, tokenizer):
+    """A generation config with only special-token IDs from the hub.
+
+    Hub defaults such as Qwen2.5's repetition_penalty 1.1, top_k 20, top_p 0.8 and
+    temperature 0.7 would otherwise leak into generate(), so "greedy" would not be
+    argmax and the two models would be decoded under different rules.
+    """
+    from transformers import GenerationConfig
+
+    pad = hub_config.pad_token_id if hub_config.pad_token_id is not None else tokenizer.pad_token_id
+    return GenerationConfig(
+        eos_token_id=hub_config.eos_token_id,
+        bos_token_id=hub_config.bos_token_id,
+        pad_token_id=pad,
+    )
 
 
 def resolve_revision(name: str, revision: str) -> str:
@@ -68,6 +86,8 @@ def load_model(cfg: ModelConfig, device: str = "auto") -> LoadedModel:
     if quant is None:
         model = model.to(device)
     model.eval()
+    hub_gen = model.generation_config.to_diff_dict()
+    model.generation_config = clean_generation_config(model.generation_config, tok)
     return LoadedModel(
         model=model,
         tokenizer=tok,
@@ -77,4 +97,5 @@ def load_model(cfg: ModelConfig, device: str = "auto") -> LoadedModel:
         device=device,
         dtype=str(dtype).replace("torch.", ""),
         num_layers=model.config.num_hidden_layers,
+        hub_generation_config=hub_gen,
     )

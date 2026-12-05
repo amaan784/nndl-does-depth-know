@@ -3,7 +3,7 @@
     python scripts/generate.py --config configs/qwen_fp16_pilot.yaml [--limit 20] [--batch-size 8]
 
 Writes <output_dir>/<run_id>/answers.parquet, manifest.json and run_config.yaml.
-Checkpointing and resume come with the runner (PR 6).
+Run from the repo root. Checkpointing and resume come with the runner PR.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from ddk.config import load_config, save_config
 from ddk.data.triviaqa import load_records
 from ddk.generate import generate_batch
 from ddk.models import load_model
-from ddk.run import answer_row, manifest
+from ddk.run import answer_row, manifest, run_start
 
 
 def main() -> None:
@@ -29,6 +29,7 @@ def main() -> None:
     ap.add_argument("--batch-size", type=int, default=8)
     args = ap.parse_args()
 
+    start = run_start()
     cfg = load_config(args.config)
     records = load_records(cfg.data.split, cfg.data.splits_file)[: args.limit]
 
@@ -36,7 +37,7 @@ def main() -> None:
 
     torch.manual_seed(cfg.seed)
     lm = load_model(cfg.model, cfg.device)
-    info = {k: getattr(lm, k) for k in ("name", "revision", "precision", "device", "dtype", "num_layers")}
+    info = {k: getattr(lm, k) for k in ("name", "revision", "precision", "device", "dtype", "num_layers", "hub_generation_config")}
     print(f"{lm.name}@{lm.revision[:8]} on {lm.device} ({lm.dtype}), {len(records)} questions")
 
     rows = []
@@ -51,7 +52,7 @@ def main() -> None:
     df = pd.DataFrame(rows)
     df.to_parquet(out_dir / "answers.parquet", index=False)
     save_config(cfg, out_dir / "run_config.yaml")
-    (out_dir / "manifest.json").write_text(json.dumps(manifest(cfg, info, args.batch_size, len(records)), indent=2) + "\n")
+    (out_dir / "manifest.json").write_text(json.dumps(manifest(cfg, info, args.batch_size, len(records), start), indent=2) + "\n")
     print(f"wrote {len(df)} rows to {out_dir}. strict acc {df.correct_strict.mean():.3f}, lenient {df.correct_lenient.mean():.3f}")
     print(df.stopped_by.value_counts().to_dict())
 

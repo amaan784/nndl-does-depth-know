@@ -52,7 +52,7 @@ def _git(*args: str) -> str | None:
 
 
 def git_state() -> dict:
-    """Commit and whether tracked files had uncommitted changes when the run started."""
+    """Commit and whether tracked files have uncommitted changes, from the current directory."""
     status = _git("status", "--porcelain", "--untracked-files=no")
     return {"git_commit": _git("rev-parse", "HEAD"), "git_dirty": None if status is None else bool(status)}
 
@@ -61,15 +61,22 @@ def sha256_file(path: str | Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def manifest(cfg: RunConfig, lm_info: dict, batch_size: int, n_questions: int) -> dict:
+def run_start() -> dict:
+    """Call before generation: start time and git state at the moment the run began."""
+    return {"started_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"), **git_state()}
+
+
+def manifest(cfg: RunConfig, lm_info: dict, batch_size: int, n_questions: int, start: dict) -> dict:
     import torch
     import transformers
 
     from ddk.data.splits import DATASET, DATASET_REVISION, SUBSET
+    from ddk.generate import generation_settings
 
     return {
         "run_id": cfg.run_id,
-        "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        **start,
+        "finished_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "model_name": lm_info["name"],
         "model_revision": lm_info["revision"],
         "tokenizer_revision": lm_info["revision"],
@@ -81,6 +88,8 @@ def manifest(cfg: RunConfig, lm_info: dict, batch_size: int, n_questions: int) -
         "n_questions": n_questions,
         "seed": cfg.seed,
         "decoding": vars(cfg.decoding),
+        "generation_settings": generation_settings(cfg.decoding),
+        "hub_generation_config_replaced": lm_info.get("hub_generation_config"),
         "batch_size": batch_size,
         "prompt_version": PROMPT_VERSION,
         "grader_version": GRADER_VERSION,
@@ -89,7 +98,6 @@ def manifest(cfg: RunConfig, lm_info: dict, batch_size: int, n_questions: int) -
         "dataset_subset": SUBSET,
         "dataset_revision": DATASET_REVISION,
         "splits_file_sha256": sha256_file(cfg.data.splits_file),
-        **git_state(),
         "versions": {
             "python": platform.python_version(),
             "torch": torch.__version__,
