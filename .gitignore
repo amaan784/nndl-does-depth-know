@@ -192,4 +192,11 @@ lens_checkpoints/
 *.parquet
 *.safetensors
 *.pt
+*.pth
+*.bin
+*.ckpt
+*.gguf
+*.h5
+*.npz
+*.onnx
 hf_cache/

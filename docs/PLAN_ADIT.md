@@ -37,12 +37,12 @@ tests/
 | 3 | `adit/grader` | Prompt template, decoding settings, stop rule, answer extraction, normalization (case, punctuation, articles, whitespace). Stores raw output, extracted answer, matched alias, `correct_strict`, `correct_lenient`. | Unit tests cover the `ex01` fixture and edge cases |
 | 4 | `adit/generation` | Model loader + greedy generation. Qwen2.5-1.5B-Instruct FP16 first, then SmolLM2-1.7B-Instruct through the same interface. Model and tokenizer revisions are pinned and recorded. | ~10 short, multi-token, and punctuation-leading answers checked by hand |
 | 5 | `adit/cache` | Forward pass over prompt + generated tokens with hooks on residual, attention-out, and MLP-out at each layer. Per (answer token, layer): top token, probability given to the final-layer token, three entropies. Generated-token log-prob is stored too. | **Alignment test:** the cached final-layer prediction at position t−1 equals the model logits for token t |
-| 6 | `adit/runner` | Checkpoint every 500 questions, a completed-IDs log, resume. Compact summaries go to Drive; full hidden states are never written to disk. | An interrupted and resumed run matches a clean run, and the partial last batch is written once |
-| — | Pilot run | 200 Qwen questions (logit lens if the tuned lens isn't ready yet) | Handed to Amaan |
+| 6 | `adit/runner` | Checkpoint every 500 questions, a completed-IDs log, resume. Compact summaries go to Drive. Full hidden states are never written to disk. | An interrupted and resumed run matches a clean run, and the partial last batch is written once |
+| - | Pilot run | 200 Qwen questions (logit lens if the tuned lens isn't ready yet) | Handed to Amaan |
 | 7 | `adit/tuned-lens` | One lens per model, trained on disjoint train prompts. Saved with model revision and layer order. | Reloaded lens returns one distribution per layer and position |
 | 8 | `adit/handoff-check` | Re-grade one answer from the stored text and aliases, rebuild its trace from shuffled rows, locate the first content token | Passes on the pilot |
-| — | Dev run | fit + val, both models | Main gate |
-| 9 | `adit/modes` | Sampling mode (10 × Qwen, T=1.0); 8-bit and 4-bit Qwen (CUDA only) | Smoke-tested on dev data |
+| - | Dev run | fit + val, both models | Main gate |
+| 9 | `adit/modes` | Sampling mode (10 × Qwen, T=1.0), plus 8-bit and 4-bit Qwen (CUDA only) | Smoke-tested on dev data |
 | 10 | `adit/audit` | 100 sampled exact-match failures labeled as clear error, paraphrase, or ambiguous, each with a short reason. Lenient rule frozen before test. | `audit.csv` committed |
 
 ## Handoff schema (cache schema v1)
@@ -59,7 +59,7 @@ Values: `top_token_id, top_token_str, p_final_token, entropy_resid, entropy_attn
 ## Paper: Abstract through Experimental setup
 
 - Abstract: three sentences now, plus a headline-result sentence once Rahul's table is in.
-- Introduction: trusting an answer or abstaining; why answers with similar confidence can still have different layer trajectories; the research question; the specific tests.
+- Introduction: the choice to trust an answer or abstain, why answers with similar confidence can still have different layer trajectories, the research question, and the specific tests.
 - Related work: tuned lens, TriLens, semantic entropy, Kim et al.
-- Experimental setup: models, the 1,000/1,000/3,000 partition and the disjoint lens prompts; greedy decoding, alias grading, and the audit; what is cached per layer and token.
-- My section ends where a question has a grade and a cached trace; Amaan's begins there.
+- Experimental setup: the models, the 1,000/1,000/3,000 partition, and the disjoint lens prompts. Then greedy decoding, alias grading, and the audit. Then what is cached per layer and token.
+- My section ends where a question has a grade and a cached trace. Amaan's begins there.

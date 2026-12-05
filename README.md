@@ -16,7 +16,8 @@ pytest
 !git clone https://github.com/amaan784/nndl-does-depth-know.git
 %cd nndl-does-depth-know
 !pip install -q -r requirements-cuda.txt -e .
-from google.colab import drive; drive.mount('/content/drive')
+from google.colab import drive
+drive.mount('/content/drive')
 ```
 
 Runs are configured by YAML files in `configs/`. `device: auto` selects cuda, then mps, then cpu.
