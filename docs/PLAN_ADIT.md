@@ -52,7 +52,13 @@ tests/
 
 **`token_layers.parquet`**: one row per (run, question, sample, answer token, layer)
 Key: `(run_id, question_id, sample_idx, answer_token_index, layer)`
-Values: `top_token_id, top_token_str, p_final_token, entropy_resid, entropy_attn, entropy_mlp`
+Values: `lens, gen_token_id, final_top_token_id, top_token_id, p_top, p_final_token, p_gen_token, entropy_resid, entropy_attn, entropy_mlp`
+
+- `layer` runs 1..L and means the residual stream after decoder layer `layer`. Layer L through the lens equals the model's output logits.
+- `answer_token_index` indexes `gen_token_ids`. Token j is predicted from the hidden state at position P + j - 1, where P is the prompt length.
+- `p_final_token` is the probability the layer gives to the last layer's top token. `p_gen_token` is the probability it gives to the token actually generated. For greedy runs they are the same token.
+- Entropies decode three views with the same lens: the residual stream after the layer, the attention block's output, and the MLP block's output. Rows are written for every token in the answer span. Use `first_content_token_idx` or the span columns in `answers.parquet` to select positions.
+- `answers.parquet` gains `answer_token_start`, `answer_token_end` (exclusive), `first_content_token_idx`, `mean_answer_logprob` and `trace_status` (ok, empty_answer or no_content_token). Empty answers have no `token_layers` rows.
 
 **`manifest.json`**: model revision, tokenizer revision, precision, split, seed, cache schema version, lens checkpoint ID, git commit.
 

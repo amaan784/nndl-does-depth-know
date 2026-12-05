@@ -34,7 +34,7 @@ def main() -> None:
     lens = LogitLens(lm.model)
 
     spans, rows = [], []
-    max_diff, agree, total = 0.0, 0, 0
+    max_diff, max_gap, agree, total = 0.0, 0.0, 0, 0
     for rec in tqdm(answers.to_dict("records")):
         span = answer_span(lm.tokenizer, rec)
         spans.append(vars(span))
@@ -42,6 +42,7 @@ def main() -> None:
         if span.trace_status != "empty_answer":
             chk = model_output_check(lm, lens, rec, span)
             max_diff = max(max_diff, chk["max_abs_logit_diff"])
+            max_gap = max([max_gap, *chk["top_minus_gen_logprob"]])
             agree += sum(a == b for a, b in zip(chk["model_top"], chk["gen_tokens"]))
             total += len(chk["gen_tokens"])
 
@@ -54,6 +55,7 @@ def main() -> None:
         "lens_vs_model_max_abs_logit_diff": max_diff,
         "model_top_equals_generated": agree,
         "answer_tokens": total,
+        "max_top_minus_gen_logprob": max_gap,
         "trace_status": {k: int(v) for k, v in answers["trace_status"].value_counts().items()},
     }
     (run / "alignment_check.json").write_text(json.dumps(check, indent=2) + "\n")

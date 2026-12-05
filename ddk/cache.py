@@ -21,6 +21,11 @@ from ddk.lens import decoder_layers
 VIEWS = ("resid", "attn", "mlp")
 
 
+def _ids(x) -> list[int]:
+    """Token IDs as Python ints (rows read from parquet hold numpy arrays)."""
+    return [int(t) for t in x]
+
+
 # --- token and character alignment -------------------------------------------
 
 def token_char_offsets(tokenizer, ids: list[int]) -> list[tuple[int, int]]:
@@ -99,12 +104,12 @@ class AnswerSpan:
 
 
 def answer_span(tokenizer, row: dict) -> AnswerSpan:
-    ids = list(row["gen_token_ids"])
+    ids = _ids(row["gen_token_ids"])
     offsets = token_char_offsets(tokenizer, ids)
     start, end = answer_token_span(offsets, row["answer_char_start"], row["answer_char_end"])
     if end <= start:
         return AnswerSpan(start, end, None, None, "empty_answer")
-    lps = list(row["token_logprobs"])[start:end]
+    lps = [float(x) for x in row["token_logprobs"]][start:end]
     first = first_content_token(tokenizer, ids, (start, end))
     status = "ok" if first is not None else "no_content_token"
     return AnswerSpan(start, end, first, float(sum(lps) / len(lps)), status)
@@ -120,8 +125,8 @@ def cache_answer(lm, lens, row: dict, span: AnswerSpan) -> list[dict]:
 
     if span.trace_status == "empty_answer":
         return []
-    prompt = list(row["prompt_token_ids"])
-    gen = list(row["gen_token_ids"])
+    prompt = _ids(row["prompt_token_ids"])
+    gen = _ids(row["gen_token_ids"])
     P = len(prompt)
     tokens = list(range(span.answer_token_start, span.answer_token_end))
     positions = [P + j - 1 for j in tokens]
@@ -172,16 +177,21 @@ def model_output_check(lm, lens, row: dict, span: AnswerSpan) -> dict:
     """Compare the lens at the last layer with the model's own logits at the same positions."""
     import torch
 
-    prompt, gen = list(row["prompt_token_ids"]), list(row["gen_token_ids"])
+    prompt, gen = _ids(row["prompt_token_ids"]), _ids(row["gen_token_ids"])
     P = len(prompt)
     positions = [P + j - 1 for j in range(span.answer_token_start, span.answer_token_end)]
     acts = capture(lm.model, torch.tensor([prompt + gen], device=lm.model.device), positions)
     with torch.inference_mode():
         lens_logits = lens.logits(acts["resid"][-1], len(acts["resid"])).float()
     model_logits = acts["_logits"].float()
+    gen_tokens = gen[span.answer_token_start : span.answer_token_end]
+    logp = torch.log_softmax(model_logits, -1)
+    gen_idx = torch.tensor(gen_tokens, device=logp.device).unsqueeze(-1)
     return {
         "max_abs_logit_diff": float((lens_logits - model_logits).abs().max()),
         "lens_top": lens_logits.argmax(-1).tolist(),
         "model_top": model_logits.argmax(-1).tolist(),
-        "gen_tokens": gen[span.answer_token_start : span.answer_token_end],
+        "gen_tokens": gen_tokens,
+        # log p(top) - log p(generated) in a single forward pass. 0 when they agree.
+        "top_minus_gen_logprob": (logp.max(-1).values - logp.gather(-1, gen_idx).squeeze(-1)).tolist(),
     }
