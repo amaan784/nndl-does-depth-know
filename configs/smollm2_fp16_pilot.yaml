@@ -1,7 +1,7 @@
 run_id: smollm2-1.7b_fp16_pilot
 model:
   name: HuggingFaceTB/SmolLM2-1.7B-Instruct
-  revision: main        # TODO: pin commit hash before the main run
+  revision: 31b70e2e869a7173562077fd711b654946d38674
   precision: fp16
 data:
   split: pilot

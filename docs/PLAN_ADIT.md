@@ -65,3 +65,7 @@ Values: `top_token_id, top_token_str, p_final_token, entropy_resid, entropy_attn
 - My section ends where a question has a grade and a cached trace. Amaan's begins there.
 
 `matched_alias` is filled for strict and lenient matches. Use `match_type` or `correct_strict` to tell them apart, never `matched_alias IS NOT NULL`. `answer_char_start` and `answer_char_end` index into `raw_output`.
+
+`answers.parquet` also carries `question`, `aliases`, `prompt_token_ids` and `stopped_by` (eos, newline or length) so a grade can be traced without reloading the dataset.
+
+**`manifest.json`** also records `generation_settings` (every decoding knob, set explicitly) and `hub_generation_config_replaced`. Hub defaults are replaced at load time because Qwen2.5 ships `repetition_penalty 1.1`, `top_k 20`, `top_p 0.8` and `temperature 0.7`, which would otherwise leak into greedy decoding.
