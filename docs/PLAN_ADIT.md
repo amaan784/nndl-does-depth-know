@@ -78,3 +78,12 @@ Values: `lens, gen_token_id, final_top_token_id, top_token_id, p_top, p_final_to
 `answers.parquet` also carries `question`, `aliases`, `prompt_token_ids` and `stopped_by` (eos, newline or length) so a grade can be traced without reloading the dataset.
 
 **`manifest.json`** also records `generation_settings` (every decoding knob, set explicitly) and `hub_generation_config_replaced`. Hub defaults are replaced at load time because Qwen2.5 ships `repetition_penalty 1.1`, `top_k 20`, `top_p 0.8` and `temperature 0.7`, which would otherwise leak into greedy decoding.
+
+## Tuned lens
+
+- One lens per model, following Belrose et al. (2023). Layer l < L uses `unembed(final_norm(h + W_l h + b_l))`. Layer L uses the model's own head, so a tuned-lens cache still reproduces the model output exactly.
+- Translators start at identity, which is the logit lens, and are trained to minimize KL(model final distribution || lens distribution).
+- Training text: rendered chat prompt plus the reference answer for the 5,000 `lens` questions (TriviaQA train). 10% is held out. Defaults: 1 epoch, batch 8, 256 random positions per batch, Adam lr 1e-3 with warmup and linear decay, seed from the run config.
+- Train: `python scripts/train_lens.py --config configs/qwen_fp16_pilot.yaml --out <dir>`. It fails unless the tuned lens beats the logit lens on held-out KL at every layer below the last.
+- Saved as `translators.safetensors` plus `lens_meta.json` (model name and revision, layer order, train config, train and holdout ID hashes, per-layer held-out KL for both lenses). Loading checks model name, revision and layer count.
+- Cache with it: `python scripts/cache.py --run-dir <run> --lens <dir>`. Only the residual view uses the tuned lens.
