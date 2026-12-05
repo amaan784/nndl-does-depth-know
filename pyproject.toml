@@ -13,6 +13,8 @@ include = ["ddk*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Fast suite by default. Run slow or GPU tests explicitly: pytest -m slow, pytest -m gpu
+addopts = "-m 'not slow and not gpu'"
 markers = [
     "gpu: needs a CUDA or MPS device",
     "slow: downloads a model or dataset",
