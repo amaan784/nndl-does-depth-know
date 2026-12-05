@@ -21,6 +21,7 @@ def test_checkpoint_beats_logit_lens_and_reloads(path):
     meta = json.loads((path / "lens_meta.json").read_text())
     kl_logit, kl_tuned = meta["holdout_kl_logit_lens"], meta["holdout_kl_tuned_lens"]
     assert all(b < a for a, b in zip(kl_logit[:-1], kl_tuned[:-1]))
-    lm = load_model(ModelConfig(name=meta["model_name"], revision=meta["model_revision"]), "auto")
+    lm = load_model(ModelConfig(name=meta["model_name"], revision=meta["model_revision"], precision=meta["model_precision"]), "auto")
     lens = load_lens(path, lm.model, lm.name, lm.revision)
     assert len(lens.translators) == lm.num_layers - 1
+    assert meta["passed"] and meta["train_config"]["prefix_len"] > 0

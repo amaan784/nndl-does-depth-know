@@ -10,15 +10,21 @@ and fails if the tuned lens is not better at every layer below the last.
 from __future__ import annotations
 
 import argparse
+import dataclasses
+import shutil
+import tempfile
 import time
+from pathlib import Path
 
 from ddk.config import load_config
 from ddk.data.triviaqa import load_records
 from ddk.lens import LogitLens
 from ddk.models import load_model
+from ddk.run import sha256_file
 from ddk.tuned_lens import (
     TrainConfig,
     load_lens,
+    shared_prefix_len,
     per_layer_kl,
     save_lens,
     split_holdout,
@@ -45,8 +51,12 @@ def main() -> None:
     lm = load_model(run_cfg.model, run_cfg.device)
     records = load_records("lens", run_cfg.data.splits_file)[: args.limit]
     train, held = split_holdout(records, cfg.holdout_frac, cfg.seed)
+    if not train or not held:
+        raise SystemExit(f"need training and held-out prompts, got {len(train)} and {len(held)}")
     train_texts, held_texts = training_texts(train, lm.tokenizer), training_texts(held, lm.tokenizer)
-    print(f"{lm.name}@{lm.revision[:8]} on {lm.device}: {len(train)} train, {len(held)} held-out prompts")
+    cfg = dataclasses.replace(cfg, prefix_len=shared_prefix_len(lm.tokenizer, train_texts + held_texts))
+    print(f"{lm.name}@{lm.revision[:8]} on {lm.device}: {len(train)} train, {len(held)} held-out prompts, "
+          f"masking {cfg.prefix_len} shared template tokens")
 
     t0 = time.time()
     lens = train_tuned_lens(lm.model, lm.tokenizer, train_texts, cfg)
@@ -59,13 +69,23 @@ def main() -> None:
         print(f"{l:5d}  {a:8.4f}  {b:8.4f}")
 
     meta = train_meta(lm, [r["question_id"] for r in train], [r["question_id"] for r in held], cfg, kl_logit, kl_tuned)
-    save_lens(lens, args.out, meta)
-    reloaded = load_lens(args.out, lm.model, lm.name, lm.revision)
-    check = per_layer_kl(lm.model, lm.tokenizer, reloaded, held_texts[: cfg.batch_size], cfg)
-    print(f"saved to {args.out}, reload check KL layer 1: {check[0]:.4f}")
-    worse = [l for l, (a, b) in enumerate(zip(kl_logit[:-1], kl_tuned[:-1]), 1) if b >= a]
-    if worse:
-        raise SystemExit(f"tuned lens not better than logit lens at layers {worse}")
+    meta["splits_file_sha256"] = sha256_file(run_cfg.data.splits_file)
+    if not meta["passed"]:
+        worse = [l for l, (a, b) in enumerate(zip(kl_logit[:-1], kl_tuned[:-1]), 1) if b >= a]
+        raise SystemExit(f"tuned lens not better than logit lens at layers {worse}. Nothing saved")
+
+    # Save to a temporary directory, verify the reload reproduces the held-out KL, then move into place.
+    tmp = Path(tempfile.mkdtemp(prefix="lens_", dir=Path(args.out).parent if Path(args.out).parent.exists() else None))
+    save_lens(lens, tmp, meta)
+    reloaded = load_lens(tmp, lm.model, lm.name, lm.revision)
+    again = per_layer_kl(lm.model, lm.tokenizer, reloaded, held_texts, cfg)
+    if any(abs(a - b) > 1e-4 * max(1.0, abs(a)) for a, b in zip(kl_tuned, again)):
+        shutil.rmtree(tmp)
+        raise SystemExit(f"reloaded lens does not reproduce held-out KL: {kl_tuned} vs {again}")
+    if Path(args.out).exists():
+        shutil.rmtree(args.out)
+    shutil.move(str(tmp), args.out)
+    print(f"saved to {args.out}, reload reproduces held-out KL at every layer")
 
 
 if __name__ == "__main__":

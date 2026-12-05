@@ -27,11 +27,16 @@ def main() -> None:
     ap.add_argument("--run-dir", required=True)
     ap.add_argument("--device", default="auto")
     ap.add_argument("--lens", default=None, help="tuned lens directory. Default: logit lens")
+    ap.add_argument("--force", action="store_true", help="replace a cache built with a different lens")
     args = ap.parse_args()
 
     man = json.loads((Path(args.run_dir) / "manifest.json").read_text())
     lm = load_model(ModelConfig(name=man["model_name"], revision=man["model_revision"], precision=man["precision"]), args.device)
     lens = load_lens(args.lens, lm.model, lm.name, lm.revision) if args.lens else LogitLens(lm.model)
+    previous = man.get("lens")
+    if previous and previous != lens.name and not args.force:
+        raise SystemExit(f"{args.run_dir} already holds a {previous}-lens cache. Copy the run directory "
+                         f"for the {lens.name} lens (one token_layers file per lens), or pass --force")
     check = cache_run(args.run_dir, lm, lens, progress=tqdm)
     print(json.dumps(check))
 

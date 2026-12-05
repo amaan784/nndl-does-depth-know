@@ -9,8 +9,12 @@ from ddk.lens import LogitLens
 from ddk.tuned_lens import (
     TrainConfig,
     TunedLens,
+    _check_norm,
     _float_logits,
+    _norm_eps,
+    content_mask,
     load_lens,
+    shared_prefix_len,
     per_layer_kl,
     save_lens,
     split_holdout,
@@ -46,15 +50,59 @@ def test_layer_out_of_range(tiny_lm, layer):
         _lens(tiny_lm).translate(torch.zeros(1, tiny_lm.model.config.hidden_size), layer)
 
 
-def test_float_training_path_matches_inference_path(tiny_lm):
-    tl = _lens(tiny_lm)
+def _float_args(model):
+    norm = model.model.norm
+    return norm.weight.float(), model.get_output_embeddings().weight.float(), _norm_eps(norm)
+
+
+@pytest.mark.parametrize("dtype, atol", [(torch.float32, 1e-5), (torch.float16, 2e-2)])
+def test_float_training_path_matches_inference_path(tiny_lm, dtype, atol):
+    tiny_lm.model.to(dtype)
+    tl = _lens(tiny_lm)  # translators stay float32, as in training on an fp16 model
     with torch.no_grad():
         for t in tl.translators:
             t.weight.normal_(0, 0.1)
             t.bias.normal_(0, 0.1)
-    h = torch.randn(4, tiny_lm.model.config.hidden_size)
+    h = torch.randn(4, tiny_lm.model.config.hidden_size).to(dtype)
     for l in range(1, tiny_lm.num_layers):
-        assert torch.allclose(_float_logits(tl, tiny_lm.model, h, l), tl.logits(h, l), atol=1e-5)
+        ref = _float_logits(tl, h.float(), l, *_float_args(tiny_lm.model))
+        assert torch.allclose(ref, tl.logits(h, l).float(), atol=atol)
+
+
+def test_unsupported_norm_is_rejected(tiny_lm):
+    tiny_lm.model.model.norm = torch.nn.LayerNorm(tiny_lm.model.config.hidden_size)
+    with pytest.raises(TypeError, match="RMSNorm"):
+        _check_norm(tiny_lm.model)
+
+
+def test_shared_prefix_len_and_content_mask(tiny_lm):
+    from ddk.prompting import render_prompt
+
+    tok = tiny_lm.tokenizer
+    texts = [render_prompt(tok, q) + "x" for q in ("Who?", "Pick one.")]
+    k = shared_prefix_len(tok, texts)
+    assert tok.decode(tok(texts[0], add_special_tokens=False).input_ids[:k]).endswith("Question: ")
+    enc = tok(texts, return_tensors="pt", padding=True, add_special_tokens=False)
+    mask = content_mask(enc["attention_mask"], k)
+    for row, m in zip(enc["input_ids"], mask):
+        kept = tok.decode(row[m])
+        assert not kept.startswith("<|im_start|>system") and "Question" not in kept
+    assert mask.sum(1).tolist() == [len(tok(t, add_special_tokens=False).input_ids) - k for t in texts]
+
+
+def test_empty_inputs_raise_clear_errors(tiny_lm):
+    with pytest.raises(ValueError, match="no training texts"):
+        train_tuned_lens(tiny_lm.model, tiny_lm.tokenizer, [], CFG, log=lambda s: None)
+    with pytest.raises(ValueError, match="no texts"):
+        per_layer_kl(tiny_lm.model, tiny_lm.tokenizer, _lens(tiny_lm), [], CFG)
+    with pytest.raises(ValueError):
+        shared_prefix_len(tiny_lm.tokenizer, [])
+
+
+def test_training_restores_requires_grad(tiny_lm):
+    before = [p.requires_grad for p in tiny_lm.model.parameters()]
+    train_tuned_lens(tiny_lm.model, tiny_lm.tokenizer, TEXTS[:8], TrainConfig(batch_size=8), log=lambda s: None)
+    assert [p.requires_grad for p in tiny_lm.model.parameters()] == before
 
 
 def test_training_beats_logit_lens_on_held_out_text(tiny_lm):
@@ -77,11 +125,11 @@ def test_training_is_deterministic(tiny_lm):
     a = train_tuned_lens(tiny_lm.model, tiny_lm.tokenizer, TEXTS[:32], cfg, log=lambda s: None)
     b = train_tuned_lens(tiny_lm.model, tiny_lm.tokenizer, TEXTS[:32], cfg, log=lambda s: None)
     for ta, tb in zip(a.translators, b.translators):
-        assert torch.equal(ta.weight, tb.weight)
+        assert torch.equal(ta.weight, tb.weight) and torch.equal(ta.bias, tb.bias)
 
 
 def _meta(lm):
-    return {"model_name": lm.name, "model_revision": lm.revision}
+    return {"model_name": lm.name, "model_revision": lm.revision, "passed": True}
 
 
 def test_save_load_roundtrip(tmp_path, tiny_lm):
@@ -93,6 +141,33 @@ def test_save_load_roundtrip(tmp_path, tiny_lm):
         assert torch.equal(re.logits(h, l), lens.logits(h, l))
     meta = json.loads((tmp_path / "lens" / "lens_meta.json").read_text())
     assert meta["num_layers"] == tiny_lm.num_layers and "layer_order" in meta
+    assert len(re.meta["translators_sha256"]) == 64 and re.meta["path"] == str(tmp_path / "lens")
+
+
+def test_reloaded_lens_returns_one_distribution_per_layer_and_position(tmp_path, tiny_lm):
+    """Plan row 7: reload on a short batch, one prediction distribution per expected layer and position."""
+    save_lens(_lens(tiny_lm), tmp_path / "lens", _meta(tiny_lm))
+    re = load_lens(tmp_path / "lens", tiny_lm.model)
+    ids = tiny_lm.tokenizer(["a short batch", "of text"], return_tensors="pt", padding=True).input_ids
+    from ddk.cache import capture
+
+    for row in ids:
+        acts = capture(tiny_lm.model, row.unsqueeze(0), list(range(len(row))))
+        assert len(acts["resid"]) == tiny_lm.num_layers
+        for l, h in enumerate(acts["resid"], 1):
+            p = torch.softmax(re.logits(h, l).float(), -1)
+            assert p.shape == (len(row), len(tiny_lm.tokenizer))
+            assert torch.allclose(p.sum(-1), torch.ones(len(row)), atol=1e-4)
+
+
+def test_failed_lens_cannot_be_saved_or_loaded(tmp_path, tiny_lm):
+    with pytest.raises(ValueError, match="did not pass"):
+        save_lens(_lens(tiny_lm), tmp_path / "a", {**_meta(tiny_lm), "passed": False})
+    save_lens(_lens(tiny_lm), tmp_path / "b", _meta(tiny_lm))
+    p = tmp_path / "b" / "lens_meta.json"
+    p.write_text(json.dumps({**json.loads(p.read_text()), "passed": False}))
+    with pytest.raises(ValueError, match="did not pass"):
+        load_lens(tmp_path / "b", tiny_lm.model)
 
 
 @pytest.mark.parametrize(

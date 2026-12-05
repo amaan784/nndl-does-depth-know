@@ -6,7 +6,13 @@ start at identity (W = 0, b = 0), which is the logit lens, and are trained to mi
 KL(model final distribution || lens distribution) at every position.
 
 Training text is the rendered chat prompt plus the reference answer for TriviaQA
-*train* questions (the `lens` split), disjoint from the experimental questions.
+*train* questions (the `lens` split), disjoint from the experimental questions. The
+answer only supplies realistic answer-position inputs. The target is the model's own
+distribution, so no label leaks, though the text is not the model's own generation.
+
+The chat template before the question is the same in every prompt, so its positions
+have identical hidden states everywhere. They are masked out of training and of the
+held-out KL, which therefore covers only positions from the question onward.
 """
 
 from __future__ import annotations
@@ -61,6 +67,25 @@ def training_texts(records: list[dict], tokenizer) -> list[str]:
     return [render_prompt(tokenizer, r["question"]) + r["aliases"][0] for r in records]
 
 
+def shared_prefix_len(tokenizer, texts: list[str]) -> int:
+    """Number of leading tokens identical in every text (the chat template before the question)."""
+    if not texts:
+        raise ValueError("no texts")
+    ids = [tokenizer(t, add_special_tokens=False).input_ids for t in texts]
+    first, k = ids[0], len(ids[0])
+    for other in ids[1:]:
+        k = min(k, len(other), next((i for i, (a, b) in enumerate(zip(first, other)) if a != b), min(len(first), len(other))))
+    return k
+
+
+def content_mask(attention_mask, prefix_len: int):
+    """Non-pad positions at or after `prefix_len` real tokens. Works with left or right padding."""
+    import torch
+
+    rel = torch.cumsum(attention_mask, dim=1) - 1
+    return attention_mask.bool() & (rel >= prefix_len)
+
+
 def split_holdout(records: list[dict], frac: float, seed: int) -> tuple[list[dict], list[dict]]:
     ids = sorted(r["question_id"] for r in records)
     rng = random.Random(seed)
@@ -80,6 +105,7 @@ class TrainConfig:
     holdout_frac: float = 0.1
     seed: int = 0
     max_length: int = 256
+    prefix_len: int = 0  # shared template tokens to mask, set from the training texts
 
 
 def _hidden_and_target(model, enc):
@@ -114,15 +140,17 @@ def _kl(target_logp, lens_logits):
 
 
 def per_layer_kl(model, tokenizer, lens, texts: list[str], cfg: TrainConfig) -> list[float]:
-    """Mean KL(final || lens) per layer over all non-pad positions of `texts`."""
+    """Mean KL(final || lens) per layer over non-pad positions after the shared prefix."""
+    if not texts:
+        raise ValueError("no texts to evaluate")
     device = model.device
-    sums = torch.zeros(lens.num_layers if hasattr(lens, "num_layers") else len(decoder_layers(model)))
+    sums = torch.zeros(len(decoder_layers(model)), dtype=torch.float64)
     count = 0
     for i in range(0, len(texts), cfg.batch_size):
         enc = tokenizer(texts[i : i + cfg.batch_size], return_tensors="pt", padding=True,
                         truncation=True, max_length=cfg.max_length, add_special_tokens=False).to(device)
         hidden, target = _hidden_and_target(model, enc)
-        mask = enc["attention_mask"].bool()
+        mask = content_mask(enc["attention_mask"], cfg.prefix_len)
         tgt = target[mask]
         with torch.no_grad():
             for l in range(len(hidden)):
@@ -132,12 +160,21 @@ def per_layer_kl(model, tokenizer, lens, texts: list[str], cfg: TrainConfig) -> 
 
 
 def train_tuned_lens(model, tokenizer, train_texts: list[str], cfg: TrainConfig, log=print) -> TunedLens:
+    if not train_texts:
+        raise ValueError("no training texts")
     torch.manual_seed(cfg.seed)
+    _check_norm(model)
     L = len(decoder_layers(model))
     d = model.config.hidden_size
     lens = TunedLens(model, L, d).to(model.device)  # translators in float32
+    grad_flags = [p.requires_grad for p in model.parameters()]
     for p in model.parameters():
         p.requires_grad_(False)
+    # float32 copies of the frozen norm weight and head, made once rather than per layer and step
+    norm = _decoder(model).norm
+    norm_w = norm.weight.detach().float()
+    head_w = model.get_output_embeddings().weight.detach().float()
+    eps = _norm_eps(norm)
     opt = torch.optim.Adam(lens.translators.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
     gen = torch.Generator().manual_seed(cfg.seed)
     order = list(range(len(train_texts)))
@@ -153,13 +190,13 @@ def train_tuned_lens(model, tokenizer, train_texts: list[str], cfg: TrainConfig,
             enc = tokenizer(batch, return_tensors="pt", padding=True, truncation=True,
                             max_length=cfg.max_length, add_special_tokens=False).to(model.device)
             hidden, target = _hidden_and_target(model, enc)
-            b, p = _sample_positions(enc["attention_mask"].bool(), cfg.positions_per_batch, gen)
+            b, p = _sample_positions(content_mask(enc["attention_mask"], cfg.prefix_len), cfg.positions_per_batch, gen)
             tgt = target[b, p]
             opt.zero_grad(set_to_none=True)
             total = 0.0
             for l in range(L - 1):  # the last layer has no translator
                 h = hidden[l][b, p].float()
-                loss = _kl(tgt, _float_logits(lens, model, h, l + 1)) / (L - 1)
+                loss = _kl(tgt, _float_logits(lens, h, l + 1, norm_w, head_w, eps)) / (L - 1)
                 loss.backward()  # per layer: translators are independent, so this keeps memory flat
                 total += loss.item()
             opt.step()
@@ -167,18 +204,33 @@ def train_tuned_lens(model, tokenizer, train_texts: list[str], cfg: TrainConfig,
             step += 1
             if step % 20 == 0 or step == steps:
                 log(f"epoch {epoch} step {step}/{steps} mean KL over layers {total:.4f}")
+    for p, flag in zip(model.parameters(), grad_flags):
+        p.requires_grad_(flag)
     return lens.eval()
 
 
-def _float_logits(lens, model, h, layer):
-    """Lens logits with norm and head in float32 for stable gradients."""
+def _check_norm(model):
+    """Training re-implements the final norm in float32, so only plain RMSNorm is accepted."""
+    norm = _decoder(model).norm
+    name = type(norm).__name__
+    if "RMSNorm" not in name or "Gemma" in name or not hasattr(norm, "weight"):
+        raise TypeError(f"tuned lens training supports plain RMSNorm, not {name}")
+    _norm_eps(norm)
+
+
+def _norm_eps(norm) -> float:
+    for attr in ("variance_epsilon", "eps"):
+        if hasattr(norm, attr):
+            return float(getattr(norm, attr))
+    raise TypeError(f"cannot find epsilon on {type(norm).__name__}")
+
+
+def _float_logits(lens, h, layer, norm_w, head_w, eps):
+    """Lens logits with norm and head in float32 for stable gradients. Same function as lens.logits."""
     t = lens.translators[layer - 1]
     x = h + t(h)
-    norm = _decoder(model).norm
-    var = x.pow(2).mean(-1, keepdim=True)
-    eps = getattr(norm, "variance_epsilon", getattr(norm, "eps", 1e-6))
-    x = x * torch.rsqrt(var + eps) * norm.weight.float()
-    return x @ model.get_output_embeddings().weight.float().T
+    x = x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + eps) * norm_w
+    return x @ head_w.T
 
 
 # --- save and load -------------------------------------------------------------
@@ -188,8 +240,11 @@ def ids_hash(ids: list[str]) -> str:
 
 
 def save_lens(lens: TunedLens, path: str | Path, meta: dict) -> None:
+    """Save translators and metadata. Only lenses that passed the held-out check may be saved."""
     from safetensors.torch import save_file
 
+    if meta.get("passed") is not True:
+        raise ValueError("refusing to save a lens that did not pass the held-out check (meta['passed'])")
     path = Path(path)
     path.mkdir(parents=True, exist_ok=True)
     state = {k: v.detach().cpu().contiguous() for k, v in lens.translators.state_dict().items()}
@@ -206,6 +261,8 @@ def load_lens(path: str | Path, model, expected_name: str | None = None, expecte
     meta = json.loads((path / "lens_meta.json").read_text())
     if meta.get("format_version") != LENS_FORMAT_VERSION:
         raise ValueError(f"lens format {meta.get('format_version')} != {LENS_FORMAT_VERSION}")
+    if meta.get("passed") is not True:
+        raise ValueError(f"lens at {path} did not pass its held-out check")
     if expected_name and meta["model_name"] != expected_name:
         raise ValueError(f"lens trained for {meta['model_name']}, not {expected_name}")
     if expected_revision and meta["model_revision"] != expected_revision:
@@ -214,16 +271,27 @@ def load_lens(path: str | Path, model, expected_name: str | None = None, expecte
     if meta["num_layers"] != L:
         raise ValueError(f"lens has {meta['num_layers']} layers, model has {L}")
     lens = TunedLens(model, L, model.config.hidden_size)
-    lens.translators.load_state_dict(load_file(path / "translators.safetensors"))
-    lens.meta = meta
+    weights = path / "translators.safetensors"
+    lens.translators.load_state_dict(load_file(weights))
+    lens.meta = {**meta, "path": str(path), "translators_sha256": hashlib.sha256(weights.read_bytes()).hexdigest()}
     return lens.to(model.device).eval()
 
 
 def train_meta(lm, train_ids: list[str], holdout_ids: list[str], cfg: TrainConfig,
                kl_logit: list[float], kl_tuned: list[float]) -> dict:
+    from ddk.data.splits import DATASET_REVISION
+    from ddk.run import git_state
+
+    passed = all(b < a for a, b in zip(kl_logit[:-1], kl_tuned[:-1]))
     return {
+        "passed": passed,
         "model_name": lm.name,
         "model_revision": lm.revision,
+        "model_precision": lm.precision,
+        "model_dtype": lm.dtype,
+        "device": str(lm.device),
+        "dataset_revision": DATASET_REVISION,
+        **git_state(),
         "train_config": asdict(cfg),
         "train_ids_sha256": ids_hash(train_ids),
         "holdout_ids_sha256": ids_hash(holdout_ids),
