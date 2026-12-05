@@ -1,0 +1,12 @@
+run_id: qwen25-1.5b_fp16_pilot
+model:
+  name: Qwen/Qwen2.5-1.5B-Instruct
+  revision: main        # TODO: pin commit hash before the main run
+  precision: fp16
+data:
+  split: pilot
+decoding:
+  max_new_tokens: 32
+  do_sample: false
+seed: 0
+device: auto            # cuda on Colab, mps on Mac
