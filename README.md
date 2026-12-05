@@ -22,6 +22,11 @@ drive.mount('/content/drive')
 
 Runs are configured by YAML files in `configs/`. `device: auto` selects cuda, then mps, then cpu.
 
+```bash
+python scripts/make_splits.py --seed 20261205   # already committed as data/splits.csv
+python scripts/run.py --config configs/qwen_fp16_pilot.yaml   # resumable, see docs/PLAN_ADIT.md
+```
+
 ## Plans
 
 - [Adit: generation, grading, lens, cache](docs/PLAN_ADIT.md)

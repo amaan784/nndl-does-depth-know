@@ -159,7 +159,8 @@ class CacheResult:
     max_abs_logit_diff: float  # last-layer lens vs model output logits
     model_top: list[int]  # single-pass argmax at each answer position
     gen_tokens: list[int]
-    top_minus_gen_logprob: list[float]  # log p(top) - log p(generated), 0 when they agree
+    top_minus_gen_logprob: list[float]  # log p(top) - log p(generated), 0 when they agree (greedy)
+    gen_logprob_diff: list[float]  # |single-pass log p(generated) - log prob recorded at generation|
 
 
 def cache_answer(lm, lens, row: dict, span: AnswerSpan, component_lens=None) -> CacheResult:
@@ -167,7 +168,7 @@ def cache_answer(lm, lens, row: dict, span: AnswerSpan, component_lens=None) -> 
     import torch
 
     if span.trace_status == "empty_answer":
-        return CacheResult([], 0.0, [], [], [])
+        return CacheResult([], 0.0, [], [], [], [])
     component_lens = component_lens or LogitLens(lm.model)
     prompt = _ids(row["prompt_token_ids"])
     gen = _ids(row["gen_token_ids"])
@@ -189,6 +190,8 @@ def cache_answer(lm, lens, row: dict, span: AnswerSpan, component_lens=None) -> 
         max_diff = float((final_lens_logits - model_logits).abs().max())
         model_top = model_logits.argmax(-1).tolist()
         gap = (model_logp.max(-1).values - model_logp[ar, gen_tok]).tolist()
+        recorded = torch.tensor([float(row["token_logprobs"][j]) for j in tokens], device=dev)
+        gen_diff = (model_logp[ar, gen_tok] - recorded).abs().tolist()
         del final_lens_logits, model_logits, model_logp
 
         per_layer = []
@@ -225,4 +228,4 @@ def cache_answer(lm, lens, row: dict, span: AnswerSpan, component_lens=None) -> 
                     **{k: v[t] for k, v in stats.items()},
                 }
             )
-    return CacheResult(rows, max_diff, model_top, [gen[j] for j in tokens], gap)
+    return CacheResult(rows, max_diff, model_top, [gen[j] for j in tokens], gap, gen_diff)

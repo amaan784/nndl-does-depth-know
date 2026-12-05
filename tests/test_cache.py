@@ -280,3 +280,16 @@ def test_cache_run_rejects_empty_answers(tmp_path, tiny_lm):
     pd.DataFrame({"question_id": []}).to_parquet(run / "answers.parquet")
     with pytest.raises(ValueError, match="no rows"):
         cache_run(run, tiny_lm, LogitLens(tiny_lm.model))
+
+
+def test_cache_run_refuses_shifted_generation_logprobs(tmp_path, tiny_lm):
+    """If cached positions and generated tokens are misaligned, the log prob check fails."""
+    from ddk.cache_run import AlignmentError, cache_run
+
+    run = _write_run(tmp_path, tiny_lm)
+    a = pd.read_parquet(run / "answers.parquet")
+    a["token_logprobs"] = a["token_logprobs"].map(lambda lp: [x - 1.0 for x in lp])
+    a.to_parquet(run / "answers.parquet", index=False)
+    with pytest.raises(AlignmentError):
+        cache_run(run, tiny_lm, LogitLens(tiny_lm.model))
+    assert json.loads((run / "alignment_check.json").read_text())["max_gen_logprob_diff"] > 0.5
