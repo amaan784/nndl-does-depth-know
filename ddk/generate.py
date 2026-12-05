@@ -35,6 +35,13 @@ def trim_generated(token_ids: Iterable[int], stop_ids: set[int]) -> tuple[list[i
     return out, False
 
 
+def stop_reason(raw_output: str, hit_stop_id: bool) -> str:
+    """Why a row stopped. Newline wins: rows stopped by the criterion are then padded, and pad may equal EOS."""
+    if has_line_after_content(raw_output):
+        return "newline"
+    return "eos" if hit_stop_id else "length"
+
+
 class NewlineAfterContent:
     """Per-row stopping criterion: stop once a newline follows non-blank generated text."""
 
@@ -47,6 +54,19 @@ class NewlineAfterContent:
 
         texts = self.tokenizer.batch_decode(input_ids[:, self.prompt_len :], skip_special_tokens=True)
         return torch.tensor([has_line_after_content(t) for t in texts], device=input_ids.device)
+
+
+def generation_settings(decoding: DecodingConfig) -> dict:
+    """Every decoding knob, set explicitly. Recorded in the manifest as the effective settings."""
+    return {
+        "max_new_tokens": decoding.max_new_tokens,
+        "do_sample": decoding.do_sample,
+        "temperature": decoding.temperature if decoding.do_sample else 1.0,
+        "top_k": 0 if decoding.do_sample else None,
+        "top_p": 1.0,
+        "repetition_penalty": 1.0,
+        "num_return_sequences": decoding.num_samples,
+    }
 
 
 def generate_batch(lm, questions: list[str], decoding: DecodingConfig) -> list[list[dict]]:
@@ -64,15 +84,11 @@ def generate_batch(lm, questions: list[str], decoding: DecodingConfig) -> list[l
     prompt_len = enc["input_ids"].shape[1]
     n = decoding.num_samples
 
+    settings = generation_settings(decoding)
     with torch.no_grad():
         out = model.generate(
             **enc,
-            max_new_tokens=decoding.max_new_tokens,
-            do_sample=decoding.do_sample,
-            temperature=decoding.temperature if decoding.do_sample else None,
-            top_p=1.0 if decoding.do_sample else None,
-            top_k=0 if decoding.do_sample else None,
-            num_return_sequences=n,
+            **settings,
             pad_token_id=tok.pad_token_id,
             stopping_criteria=StoppingCriteriaList([NewlineAfterContent(tok, prompt_len)]),
             return_dict_in_generate=True,
@@ -80,8 +96,15 @@ def generate_batch(lm, questions: list[str], decoding: DecodingConfig) -> list[l
         )
 
     gen = out.sequences[:, prompt_len:]
-    logprobs = torch.stack([torch.log_softmax(l.float(), dim=-1) for l in out.logits], dim=1)
-    chosen = logprobs.gather(-1, gen[:, : logprobs.shape[1]].unsqueeze(-1)).squeeze(-1)
+    # One step at a time so full-vocab fp32 log probs are never held for every step.
+    chosen = torch.stack(
+        [
+            torch.log_softmax(step.float(), dim=-1).gather(-1, gen[:, t : t + 1]).squeeze(-1)
+            for t, step in enumerate(out.logits)
+        ],
+        dim=1,
+    )
+    raw_top = torch.stack([step.argmax(-1) for step in out.logits], dim=1)
 
     stop_ids = eos_ids(model, tok) | ({tok.pad_token_id} if tok.pad_token_id is not None else set())
     results: list[list[dict]] = []
@@ -93,13 +116,7 @@ def generate_batch(lm, questions: list[str], decoding: DecodingConfig) -> list[l
             row = qi * n + s
             ids, hit_eos = trim_generated(gen[row].tolist(), stop_ids)
             raw = tok.decode(ids, skip_special_tokens=True)
-            # Newline first: rows stopped by the criterion are padded afterwards, and pad may equal EOS.
-            if has_line_after_content(raw):
-                stopped_by = "newline"
-            elif hit_eos:
-                stopped_by = "eos"
-            else:
-                stopped_by = "length"
+            stopped_by = stop_reason(raw, hit_eos)
             samples.append(
                 {
                     "sample_idx": s,
@@ -108,6 +125,7 @@ def generate_batch(lm, questions: list[str], decoding: DecodingConfig) -> list[l
                     "gen_token_ids": ids,
                     "raw_output": raw,
                     "token_logprobs": chosen[row, : len(ids)].tolist(),
+                    "raw_top_token_ids": raw_top[row, : len(ids)].tolist(),
                     "stopped_by": stopped_by,
                 }
             )

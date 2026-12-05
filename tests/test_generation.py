@@ -5,7 +5,14 @@ import torch
 
 from ddk.config import DataConfig, DecodingConfig, ModelConfig, RunConfig
 from ddk.data.triviaqa import records_for
-from ddk.generate import NewlineAfterContent, has_line_after_content, trim_generated
+from ddk.generate import (
+    NewlineAfterContent,
+    generate_batch,
+    generation_settings,
+    has_line_after_content,
+    stop_reason,
+    trim_generated,
+)
 from ddk.models import load_model, resolve_revision
 from ddk.run import answer_row
 
@@ -119,3 +126,132 @@ def test_git_state_reports_commit_and_dirty_flag():
     assert set(st) == {"git_commit", "git_dirty"}
     if st["git_commit"] is not None:
         assert len(st["git_commit"]) == 40 and isinstance(st["git_dirty"], bool)
+
+
+# --- stop reason ------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "raw, hit, expected",
+    [("Paris\n", True, "newline"), ("Paris\n", False, "newline"), ("Paris", True, "eos"),
+     ("", True, "eos"), ("Paris", False, "length"), ("\n", True, "eos")],
+)
+def test_stop_reason_precedence(raw, hit, expected):
+    assert stop_reason(raw, hit) == expected
+
+
+# --- generate_batch on tiny local models --------------------------------------
+
+QS = ["What is the capital of France?", "Who?", "Name the longest river in the world, please."]
+
+
+def _recompute_logprobs(lm, sample):
+    prompt, gen = sample["prompt_token_ids"], sample["gen_token_ids"]
+    ids = torch.tensor([prompt + gen])
+    with torch.no_grad():
+        logp = torch.log_softmax(lm.model(input_ids=ids).logits[0].float(), -1)
+    P = len(prompt)
+    return [float(logp[P + j - 1, t]) for j, t in enumerate(gen)], [int(logp[P + j - 1].argmax()) for j in range(len(gen))]
+
+
+def test_greedy_logprobs_match_unbatched_forward(tiny_lm):
+    outs = generate_batch(tiny_lm, QS, DecodingConfig(max_new_tokens=8))
+    for (s,) in outs:
+        lps, tops = _recompute_logprobs(tiny_lm, s)
+        assert s["token_logprobs"] == pytest.approx(lps, abs=1e-4)
+        assert s["gen_token_ids"] == tops == s["raw_top_token_ids"]  # greedy is argmax of raw logits
+        assert tiny_lm.tokenizer.decode(s["gen_token_ids"], skip_special_tokens=True) == s["raw_output"]
+
+
+def test_prompt_ids_strip_left_padding(tiny_lm):
+    outs = generate_batch(tiny_lm, QS, DecodingConfig(max_new_tokens=2))
+    tok = tiny_lm.tokenizer
+    for q, (s,) in zip(QS, outs):
+        assert s["prompt_token_ids"] == tok(s["prompt"], add_special_tokens=False).input_ids
+        assert tok.pad_token_id not in s["prompt_token_ids"] or tok.pad_token_id == tok.eos_token_id
+
+
+def test_sampled_rows_belong_to_their_question(tiny_lm):
+    torch.manual_seed(0)
+    outs = generate_batch(tiny_lm, QS, DecodingConfig(max_new_tokens=6, do_sample=True, num_samples=3))
+    assert [len(o) for o in outs] == [3, 3, 3]
+    for samples in outs:
+        assert [s["sample_idx"] for s in samples] == [0, 1, 2]
+        for s in samples:  # wrong row order would pair a question's prompt with another's tokens
+            lps, _ = _recompute_logprobs(tiny_lm, s)
+            assert s["token_logprobs"] == pytest.approx(lps, abs=1e-4)
+
+
+def test_hub_defaults_do_not_leak_into_greedy(tiny_lm):
+    """A hub config like Qwen2.5's (repetition_penalty, top_k, temperature) must not change greedy."""
+    from transformers import GenerationConfig
+
+    g = tiny_lm.model.generation_config
+    tiny_lm.model.generation_config = GenerationConfig(
+        eos_token_id=g.eos_token_id, pad_token_id=g.pad_token_id,
+        do_sample=True, temperature=0.7, top_k=20, top_p=0.8, repetition_penalty=5.0,
+    )
+    outs = generate_batch(tiny_lm, QS, DecodingConfig(max_new_tokens=8))
+    for (s,) in outs:
+        assert s["gen_token_ids"] == s["raw_top_token_ids"]
+
+
+def test_clean_generation_config_keeps_only_special_ids():
+    from transformers import GenerationConfig
+
+    from ddk.models import clean_generation_config
+
+    hub = GenerationConfig(eos_token_id=[1, 2], pad_token_id=3, bos_token_id=4, repetition_penalty=1.1, top_k=20, temperature=0.7, do_sample=True)
+    clean = clean_generation_config(hub, tokenizer=None)
+    assert (clean.eos_token_id, clean.pad_token_id, clean.bos_token_id) == ([1, 2], 3, 4)
+    assert clean.repetition_penalty in (None, 1.0) and not clean.do_sample and clean.top_k in (None, 50)
+    assert clean.to_diff_dict().keys() <= {"eos_token_id", "pad_token_id", "bos_token_id", "transformers_version"}
+
+
+def test_generation_settings_are_explicit():
+    greedy = generation_settings(DecodingConfig())
+    assert greedy["do_sample"] is False and greedy["repetition_penalty"] == 1.0
+    sampled = generation_settings(DecodingConfig(do_sample=True, temperature=1.0, num_samples=10))
+    assert (sampled["top_k"], sampled["top_p"], sampled["temperature"], sampled["num_return_sequences"]) == (0, 1.0, 1.0, 10)
+
+
+class _AlwaysEOS(torch.nn.Module):
+    def __init__(self, vocab, eos):
+        super().__init__()
+        self.vocab, self.eos = vocab, eos
+
+    def forward(self, h):
+        out = torch.zeros(*h.shape[:-1], self.vocab)
+        out[..., self.eos] = 10.0
+        return out
+
+
+def test_immediate_eos_gives_empty_answer(tiny_lm):
+    tiny_lm.model.lm_head = _AlwaysEOS(len(tiny_lm.tokenizer), tiny_lm.tokenizer.eos_token_id)
+    outs = generate_batch(tiny_lm, QS, DecodingConfig(max_new_tokens=4))
+    for (s,) in outs:
+        assert (s["gen_token_ids"], s["raw_output"], s["stopped_by"], s["token_logprobs"]) == ([], "", "eos", [])
+
+
+class _Script(torch.nn.Module):
+    """Output head that emits a fixed token sequence, one token per generate step."""
+
+    def __init__(self, vocab, script):
+        super().__init__()
+        self.vocab, self.script, self.calls = vocab, script, 0
+
+    def forward(self, h):
+        tok = self.script[min(self.calls, len(self.script) - 1)]
+        self.calls += 1
+        out = torch.zeros(*h.shape[:-1], self.vocab)
+        out[..., tok] = 10.0
+        return out
+
+
+def test_newline_after_content_stops_generation(tiny_lm):
+    tok = tiny_lm.tokenizer
+    a, nl, b = (tok.convert_tokens_to_ids(t) for t in ("a", "Ċ", "b"))  # byte-level "\n" is "Ċ"
+    tiny_lm.model.lm_head = _Script(len(tok), [nl, a, nl, b, b, b])
+    (s,), = generate_batch(tiny_lm, ["Q?"], DecodingConfig(max_new_tokens=6))
+    assert s["raw_output"] == "\na\n"  # leading newline does not stop, the one after content does
+    assert s["stopped_by"] == "newline"
+    assert s["gen_token_ids"] == [nl, a, nl]
