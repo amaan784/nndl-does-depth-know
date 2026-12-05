@@ -52,23 +52,16 @@ def test_residual_identity_on_real_model(cached):
 
 
 def test_last_layer_matches_model_and_generation(cached):
-    from ddk.cache import model_output_check
-
-    lm, lens, rows = cached
-    for row, span in rows:
-        assert span.trace_status == "ok"
-        chk = model_output_check(lm, lens, row, span)
-        assert chk["max_abs_logit_diff"] < 0.1
-        # Batched generation and a single forward pass may pick different tokens only at fp16 near-ties.
-        assert max(chk["top_minus_gen_logprob"]) < NEAR_TIE, chk
-
-
-def test_cached_p_gen_token_matches_generation_logprob(cached):
     from ddk.cache import cache_answer
 
     lm, lens, rows = cached
     for row, span in rows:
-        last = [r for r in cache_answer(lm, lens, row, span) if r["layer"] == lm.num_layers]
+        assert span.trace_status == "ok"
+        res = cache_answer(lm, lens, row, span)
+        assert res.max_abs_logit_diff < 0.1
+        # Batched generation and a single forward pass may pick different tokens only at fp16 near-ties.
+        assert max(res.top_minus_gen_logprob) < NEAR_TIE
+        last = [r for r in res.rows if r["layer"] == lm.num_layers]
         for r in last:
             lp = row["token_logprobs"][r["answer_token_index"]]
             assert r["p_gen_token"] == pytest.approx(float(torch.tensor(lp).exp()), abs=0.02)
@@ -80,3 +73,25 @@ def test_first_content_token_skips_leading_article(cached):
         first_piece = lm.tokenizer.decode([row["gen_token_ids"][span.answer_token_start]])
         if first_piece.strip().lower() == "the":
             assert span.first_content_token_idx == span.answer_token_start + 1
+
+
+@pytest.mark.parametrize("answer, first_char", [
+    ("Annie Hall", "A"), ("Ankara", "A"), ("Thelma", "T"), ("Astrakhan", "A"), ("The Beatles", "B"),
+    ('"The Who"', "W"), ("Ångström", "Å"), ("東京", "東"),
+])
+def test_first_content_token_on_real_tokenizer(cached, answer, first_char):
+    from ddk.cache import answer_span
+
+    lm, _, _ = cached
+    tok = lm.tokenizer
+    ids = tok(answer, add_special_tokens=False).input_ids
+    row = {"gen_token_ids": ids, "token_logprobs": [-1.0] * len(ids), "answer_char_start": 0,
+           "answer_char_end": len(tok.decode(ids))}
+    span = answer_span(tok, row)
+    assert (span.answer_token_start, span.answer_token_end) == (0, len(ids))
+    from ddk.cache import token_char_offsets
+
+    text = tok.decode(ids)
+    offsets = token_char_offsets(tok, ids)
+    a, b = offsets[span.first_content_token_idx]
+    assert a <= text.index(first_char) < b, (answer, [tok.decode([i]) for i in ids], span.first_content_token_idx)

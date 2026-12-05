@@ -39,6 +39,8 @@ def main() -> None:
     lm = load_model(ModelConfig(name=man["model_name"], revision=man["model_revision"], precision=man["precision"]))
     tok = lm.tokenizer
     prompt, gen = _ids(row["prompt_token_ids"]), _ids(row["gen_token_ids"])
+    if pd.isna(row["first_content_token_idx"]):
+        raise SystemExit(f"{row['question_id']} has no content token ({row['trace_status']})")
     P, fc = len(prompt), int(row["first_content_token_idx"])
 
     print(f"question_id {row['question_id']}: {row['question']}")

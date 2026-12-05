@@ -51,14 +51,17 @@ tests/
 `run_id, question_id, split, sample_idx, model_name, model_revision, precision, prompt, raw_output, extracted_answer, answer_char_start, answer_char_end, normalized_answer, matched_alias, match_type, correct_strict, correct_lenient, gen_token_ids, answer_token_start, answer_token_end, first_content_token_idx, token_logprobs, mean_answer_logprob`
 
 **`token_layers.parquet`**: one row per (run, question, sample, answer token, layer)
-Key: `(run_id, question_id, sample_idx, answer_token_index, layer)`
+Key: `(run_id, question_id, sample_idx, answer_token_index, layer)`. One file per lens: a tuned-lens cache is written to its own run directory.
 Values: `lens, gen_token_id, final_top_token_id, top_token_id, p_top, p_final_token, p_gen_token, entropy_resid, entropy_attn, entropy_mlp`
 
 - `layer` runs 1..L and means the residual stream after decoder layer `layer`. Layer L through the lens equals the model's output logits.
 - `answer_token_index` indexes `gen_token_ids`. Token j is predicted from the hidden state at position P + j - 1, where P is the prompt length.
-- `p_final_token` is the probability the layer gives to the last layer's top token. `p_gen_token` is the probability it gives to the token actually generated. For greedy runs they are the same token.
-- Entropies decode three views with the same lens: the residual stream after the layer, the attention block's output, and the MLP block's output. Rows are written for every token in the answer span. Use `first_content_token_idx` or the span columns in `answers.parquet` to select positions.
-- `answers.parquet` gains `answer_token_start`, `answer_token_end` (exclusive), `first_content_token_idx`, `mean_answer_logprob` and `trace_status` (ok, empty_answer or no_content_token). Empty answers have no `token_layers` rows.
+- `p_final_token` is the probability the layer gives to the last layer's top token. `p_gen_token` is the probability it gives to the token actually generated. For greedy runs they are the same token, except at rare fp16 near-ties (1 of 205 SmolLM2 pilot tokens).
+- `entropy_resid` decodes the residual stream after the layer with the run's lens (logit or tuned). `entropy_attn` and `entropy_mlp` decode the attention and MLP block outputs with the logit lens, because a tuned-lens translator is trained on the residual stream only. The final RMSNorm is scale-invariant, so these two describe the direction a block writes in, not how much it contributes. They are not entropies of attention weights.
+- Rows are written for every token in the answer span. Use `first_content_token_idx` or the span columns in `answers.parquet` to select positions.
+- `answers.parquet` gains `answer_token_start`, `answer_token_end` (exclusive), `first_content_token_idx` (nullable Int64), `mean_answer_logprob` and `trace_status` (ok, empty_answer or no_content_token). Empty answers have no `token_layers` rows.
+- `first_content_token_idx` is the token holding the first letter or digit of the first answer word that survives normalization. Whole-word articles and quotes are skipped ("The Beatles" gives " Beatles"), but an article-shaped word piece is not ("Annie" gives "An").
+- The cache refuses to write if the last-layer lens differs from the model logits by more than 0.1, or if the generated token trails the single-pass top token by more than 0.05 in log prob. The result is in `alignment_check.json`.
 
 **`manifest.json`**: model revision, tokenizer revision, precision, split, seed, cache schema version, lens checkpoint ID, git commit.
 
