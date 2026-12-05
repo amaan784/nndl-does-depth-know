@@ -179,3 +179,17 @@ cython_debug/
 #  refer to https://docs.cursor.com/context/ignore-files
 .cursorignore
 .cursorindexingignore
+# --- Project-specific ---
+# Internal work-split document: never commit
+Does Depth Know_*.pdf
+*Work*Split*.pdf
+
+# Run outputs, caches, and model artifacts (large; live on Drive)
+outputs/
+runs/
+checkpoints/
+lens_checkpoints/
+*.parquet
+*.safetensors
+*.pt
+hf_cache/

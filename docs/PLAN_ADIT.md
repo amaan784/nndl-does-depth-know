@@ -1,0 +1,65 @@
+# Adit: generation, grading, tuned lens, and per-layer cache
+
+Scope: everything up to "one question has a grade and a cached layer trace".
+Amaan starts from the cache (features and detector). Rahul starts from the frozen detector (held-out, transfer, precision).
+
+## Compute
+
+- **Colab (CUDA)** is used for the main runs and for every quantized (8-bit / 4-bit) run.
+- **Apple MPS** is supported for local development. It handles FP16 generation, hooks, lens training on small batches, and all tests. bitsandbytes quantization is CUDA-only, so `int8`/`int4` configs fail early with a clear error on MPS and CPU.
+- `device: auto` picks cuda, then mps, then cpu.
+
+## Code layout
+
+```
+ddk/
+  device.py          # device + precision resolution (cuda / mps / cpu)
+  config.py          # run_config.yaml → RunConfig
+  data/splits.py     # TriviaQA sampling → data/splits.csv
+  grading.py         # normalize, extract, alias-match
+  models.py          # load Qwen / SmolLM2 at fp16 / int8 / int4, record revisions
+  generate.py        # greedy + sampling (10 answers at T=1.0)
+  lens.py            # train / save / load per-model tuned lens
+  cache.py           # hooks → per-layer summaries for each answer token
+  runner.py          # batched run, checkpoints every 500, resume
+  audit.py           # sample 100 exact-match failures
+scripts/             # one command each: make_splits, train_lens, run, audit, check_handoff
+configs/             # one YAML per model × mode
+tests/
+```
+
+## PR sequence
+
+| # | Branch | Scope | Done when |
+|---|---|---|---|
+| 1 | `adit/scaffold` | Package skeleton, config loader, device/precision handling (CUDA + MPS + CPU), pytest, this plan | `pytest` passes on Mac (MPS) |
+| 2 | `adit/splits` | Seeded sample of 5,000 from TriviaQA `rc.nocontext` validation: 1,000 fit / 1,000 val / 3,000 test. 200-question pilot drawn from fit ∪ val. Lens-training prompts come from TriviaQA *train* (disjoint). | Tests check counts, unique IDs, and zero overlap. `data/splits.csv` is committed. |
+| 3 | `adit/grader` | Prompt template, decoding settings, stop rule, answer extraction, normalization (case, punctuation, articles, whitespace). Stores raw output, extracted answer, matched alias, `correct_strict`, `correct_lenient`. | Unit tests cover the `ex01` fixture and edge cases |
+| 4 | `adit/generation` | Model loader + greedy generation. Qwen2.5-1.5B-Instruct FP16 first, then SmolLM2-1.7B-Instruct through the same interface. Model and tokenizer revisions are pinned and recorded. | ~10 short, multi-token, and punctuation-leading answers checked by hand |
+| 5 | `adit/cache` | Forward pass over prompt + generated tokens with hooks on residual, attention-out, and MLP-out at each layer. Per (answer token, layer): top token, probability given to the final-layer token, three entropies. Generated-token log-prob is stored too. | **Alignment test:** the cached final-layer prediction at position t−1 equals the model logits for token t |
+| 6 | `adit/runner` | Checkpoint every 500 questions, a completed-IDs log, resume. Compact summaries go to Drive; full hidden states are never written to disk. | An interrupted and resumed run matches a clean run, and the partial last batch is written once |
+| — | Pilot run | 200 Qwen questions (logit lens if the tuned lens isn't ready yet) | Handed to Amaan |
+| 7 | `adit/tuned-lens` | One lens per model, trained on disjoint train prompts. Saved with model revision and layer order. | Reloaded lens returns one distribution per layer and position |
+| 8 | `adit/handoff-check` | Re-grade one answer from the stored text and aliases, rebuild its trace from shuffled rows, locate the first content token | Passes on the pilot |
+| — | Dev run | fit + val, both models | Main gate |
+| 9 | `adit/modes` | Sampling mode (10 × Qwen, T=1.0); 8-bit and 4-bit Qwen (CUDA only) | Smoke-tested on dev data |
+| 10 | `adit/audit` | 100 sampled exact-match failures labeled as clear error, paraphrase, or ambiguous, each with a short reason. Lenient rule frozen before test. | `audit.csv` committed |
+
+## Handoff schema (cache schema v1)
+
+**`answers.parquet`**: one row per (run, question, sample)
+`run_id, question_id, split, sample_idx, model_name, model_revision, precision, prompt, raw_output, extracted_answer, normalized_answer, matched_alias, correct_strict, correct_lenient, gen_token_ids, answer_token_start, answer_token_end, first_content_token_idx, answer_char_offsets, token_logprobs, mean_answer_logprob`
+
+**`token_layers.parquet`**: one row per (run, question, sample, answer token, layer)
+Key: `(run_id, question_id, sample_idx, answer_token_index, layer)`
+Values: `top_token_id, top_token_str, p_final_token, entropy_resid, entropy_attn, entropy_mlp`
+
+**`manifest.json`**: model revision, tokenizer revision, precision, split, seed, cache schema version, lens checkpoint ID, git commit.
+
+## Paper: Abstract through Experimental setup
+
+- Abstract: three sentences now, plus a headline-result sentence once Rahul's table is in.
+- Introduction: trusting an answer or abstaining; why answers with similar confidence can still have different layer trajectories; the research question; the specific tests.
+- Related work: tuned lens, TriLens, semantic entropy, Kim et al.
+- Experimental setup: models, the 1,000/1,000/3,000 partition and the disjoint lens prompts; greedy decoding, alias grading, and the audit; what is cached per layer and token.
+- My section ends where a question has a grade and a cached trace; Amaan's begins there.

@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ddk"
+version = "0.1.0"
+description = "Does Depth Know? Layer-trajectory signals for answer-correctness detection"
+requires-python = ">=3.10"
+
+[tool.setuptools.packages.find]
+include = ["ddk*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "gpu: needs a CUDA or MPS device",
+    "slow: downloads a model or dataset",
+]
