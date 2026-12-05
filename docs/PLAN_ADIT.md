@@ -48,7 +48,7 @@ tests/
 ## Handoff schema (cache schema v1)
 
 **`answers.parquet`**: one row per (run, question, sample)
-`run_id, question_id, split, sample_idx, model_name, model_revision, precision, prompt, raw_output, extracted_answer, normalized_answer, matched_alias, correct_strict, correct_lenient, gen_token_ids, answer_token_start, answer_token_end, first_content_token_idx, answer_char_offsets, token_logprobs, mean_answer_logprob`
+`run_id, question_id, split, sample_idx, model_name, model_revision, precision, prompt, raw_output, extracted_answer, answer_char_start, answer_char_end, normalized_answer, matched_alias, match_type, correct_strict, correct_lenient, gen_token_ids, answer_token_start, answer_token_end, first_content_token_idx, token_logprobs, mean_answer_logprob`
 
 **`token_layers.parquet`**: one row per (run, question, sample, answer token, layer)
 Key: `(run_id, question_id, sample_idx, answer_token_index, layer)`
@@ -63,3 +63,5 @@ Values: `top_token_id, top_token_str, p_final_token, entropy_resid, entropy_attn
 - Related work: tuned lens, TriLens, semantic entropy, Kim et al.
 - Experimental setup: the models, the 1,000/1,000/3,000 partition, and the disjoint lens prompts. Then greedy decoding, alias grading, and the audit. Then what is cached per layer and token.
 - My section ends where a question has a grade and a cached trace. Amaan's begins there.
+
+`matched_alias` is filled for strict and lenient matches. Use `match_type` or `correct_strict` to tell them apart, never `matched_alias IS NOT NULL`. `answer_char_start` and `answer_char_end` index into `raw_output`.

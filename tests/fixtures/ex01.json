@@ -1,0 +1,14 @@
+{
+  "question_id": "ex01",
+  "question": "What is the capital of France?",
+  "aliases": ["Paris"],
+  "raw_output": "Paris",
+  "expected": {
+    "extracted_answer": "Paris",
+    "extract_span": [0, 5],
+    "matched_alias": "Paris",
+    "match_type": "strict",
+    "correct_strict": 1,
+    "correct_lenient": 1
+  }
+}
