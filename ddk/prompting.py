@@ -23,6 +23,14 @@ def render_prompt(tokenizer, question: str) -> str:
     return tokenizer.apply_chat_template(build_messages(question), tokenize=False, add_generation_prompt=True)
 
 
+def stop_span(text: str) -> tuple[int, int]:
+    """Character span of the first non-blank line: skip leading whitespace, stop at the next newline."""
+    start = len(text) - len(text.lstrip())
+    nl = text.find("\n", start)
+    return start, (len(text) if nl == -1 else nl)
+
+
 def apply_stop_rule(text: str) -> str:
-    """Cut generated text at the first newline. EOS is handled by generate()."""
-    return text.split("\n", 1)[0]
+    """First non-blank line of generated text. EOS is handled by generate()."""
+    start, end = stop_span(text)
+    return text[start:end]
