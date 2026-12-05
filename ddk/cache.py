@@ -5,20 +5,30 @@ hidden state at absolute position P + j - 1, where P is the prompt length. The l
 prompt position predicts the first generated token. Getting this wrong by one would
 shift every trajectory, so tests compare the cached final layer with the model output.
 
-Three views per layer, each decoded with the same lens and summarized by entropy:
-  resid: residual stream after the decoder layer
+Three views per layer, each summarized by the entropy of its decoded distribution:
+  resid: residual stream after the decoder layer, decoded with the run's lens
+         (logit or tuned). This is the trajectory view.
   attn:  the attention block's output (its write into the residual stream)
   mlp:   the MLP block's output (its write into the residual stream)
+
+attn and mlp are always decoded with the logit lens (final norm and unembedding).
+A tuned-lens translator is trained on the residual stream, so applying it to a block
+output would be off-distribution. Because the final RMSNorm is scale-invariant, the
+attn and mlp entropies describe the direction a block writes in, not how much it
+contributes. They are not entropies of attention weights.
 """
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from ddk.grading import normalize
-from ddk.lens import decoder_layers
+from ddk.lens import LogitLens, decoder_layers
 
 VIEWS = ("resid", "attn", "mlp")
+_WORD = re.compile(r"\S+")
+_ALNUM = re.compile(r"\w", re.UNICODE)
 
 
 def _ids(x) -> list[int]:
@@ -29,31 +39,51 @@ def _ids(x) -> list[int]:
 # --- token and character alignment -------------------------------------------
 
 def token_char_offsets(tokenizer, ids: list[int]) -> list[tuple[int, int]]:
-    """Character span of each generated token inside decode(ids), by incremental decoding."""
+    """Character span of each generated token inside decode(ids), by cumulative decoding.
+
+    A token that only completes a multibyte character started by an earlier token gets a
+    zero-width span (a, a).
+    """
     offsets, prev = [], 0
     for k in range(1, len(ids) + 1):
         cur = len(tokenizer.decode(ids[:k], skip_special_tokens=True))
-        cur = max(cur, prev)  # a partial multi-byte char can decode shorter, never go backwards
+        cur = max(cur, prev)  # a partial multibyte char can decode shorter, never go backwards
         offsets.append((prev, cur))
         prev = cur
     return offsets
 
 
 def answer_token_span(offsets: list[tuple[int, int]], char_start: int, char_end: int) -> tuple[int, int]:
-    """[start, end) token indices of tokens overlapping the answer's character span. (0, 0) if empty."""
+    """[start, end) token indices covering the answer's character span. (0, 0) if empty.
+
+    A token is in the span if it overlaps the answer characters, or if it is zero-width
+    and sits inside or at the end of the span (it completes a multibyte character).
+    """
     if char_end <= char_start:
         return 0, 0
-    hits = [k for k, (a, b) in enumerate(offsets) if a < char_end and b > char_start]
+    hits = [
+        k for k, (a, b) in enumerate(offsets)
+        if (a < char_end and b > char_start) or (a == b and char_start < a <= char_end)
+    ]
     return (hits[0], hits[-1] + 1) if hits else (0, 0)
 
 
-def first_content_token(tokenizer, ids: list[int], span: tuple[int, int]) -> int | None:
-    """First token in the answer span whose own text survives normalization.
+def first_content_char(text: str, char_start: int, char_end: int) -> int | None:
+    """Index of the first letter or digit of the first answer word that survives normalization.
 
-    Skips whitespace, quotes, punctuation and articles, so in " The Beatles" it is "Beatles".
+    Words are whitespace-separated, so "The" in "The Beatles" is skipped but the "An" in
+    "Annie" is not, however the tokenizer splits them.
     """
-    for k in range(*span):
-        if normalize(tokenizer.decode([ids[k]], skip_special_tokens=True)):
+    for m in _WORD.finditer(text, char_start, char_end):
+        if normalize(m.group()):
+            inner = _ALNUM.search(text, m.start(), m.end())
+            return inner.start() if inner else m.start()
+    return None
+
+
+def token_at_char(offsets: list[tuple[int, int]], c: int) -> int | None:
+    for k, (a, b) in enumerate(offsets):
+        if a <= c < b:
             return k
     return None
 
@@ -65,7 +95,8 @@ def _first(out):
 
 
 def capture(model, input_ids, positions: list[int]) -> dict[str, list]:
-    """One forward pass. Returns view -> list over layers of [len(positions), d] tensors."""
+    """One forward pass. Returns view -> list over layers of [len(positions), d] tensors,
+    plus "_logits": the model's output logits at those positions."""
     import torch
 
     layers = decoder_layers(model)
@@ -106,11 +137,14 @@ class AnswerSpan:
 def answer_span(tokenizer, row: dict) -> AnswerSpan:
     ids = _ids(row["gen_token_ids"])
     offsets = token_char_offsets(tokenizer, ids)
-    start, end = answer_token_span(offsets, row["answer_char_start"], row["answer_char_end"])
+    cs, ce = int(row["answer_char_start"]), int(row["answer_char_end"])
+    start, end = answer_token_span(offsets, cs, ce)
     if end <= start:
         return AnswerSpan(start, end, None, None, "empty_answer")
     lps = [float(x) for x in row["token_logprobs"]][start:end]
-    first = first_content_token(tokenizer, ids, (start, end))
+    text = tokenizer.decode(ids, skip_special_tokens=True)
+    c = first_content_char(text, cs, ce)
+    first = token_at_char(offsets, c) if c is not None else None
     status = "ok" if first is not None else "no_content_token"
     return AnswerSpan(start, end, first, float(sum(lps) / len(lps)), status)
 
@@ -119,12 +153,22 @@ def _entropy(logp):
     return -(logp.exp() * logp).sum(-1)
 
 
-def cache_answer(lm, lens, row: dict, span: AnswerSpan) -> list[dict]:
-    """token_layers rows for every answer token of one answer row."""
+@dataclass
+class CacheResult:
+    rows: list[dict]
+    max_abs_logit_diff: float  # last-layer lens vs model output logits
+    model_top: list[int]  # single-pass argmax at each answer position
+    gen_tokens: list[int]
+    top_minus_gen_logprob: list[float]  # log p(top) - log p(generated), 0 when they agree
+
+
+def cache_answer(lm, lens, row: dict, span: AnswerSpan, component_lens=None) -> CacheResult:
+    """token_layers rows for every answer token of one answer row, plus an alignment check."""
     import torch
 
     if span.trace_status == "empty_answer":
-        return []
+        return CacheResult([], 0.0, [], [], [])
+    component_lens = component_lens or LogitLens(lm.model)
     prompt = _ids(row["prompt_token_ids"])
     gen = _ids(row["gen_token_ids"])
     P = len(prompt)
@@ -132,30 +176,41 @@ def cache_answer(lm, lens, row: dict, span: AnswerSpan) -> list[dict]:
     positions = [P + j - 1 for j in tokens]
     input_ids = torch.tensor([prompt + gen], device=lm.model.device)
     acts = capture(lm.model, input_ids, positions)
-    gen_tok = torch.tensor([gen[j] for j in tokens], device=input_ids.device)
-
+    dev = input_ids.device
+    gen_tok = torch.tensor([gen[j] for j in tokens], device=dev)
+    ar = torch.arange(len(tokens), device=dev)
     n_layers = len(acts["resid"])
+
     with torch.inference_mode():
-        logp = {
-            v: [torch.log_softmax(lens.logits(acts[v][i], i + 1).float(), dim=-1) for i in range(n_layers)]
-            for v in VIEWS
-        }
-    final_top = logp["resid"][-1].argmax(-1)
-    ar = torch.arange(len(tokens), device=input_ids.device)
+        model_logits = acts["_logits"].float()
+        model_logp = torch.log_softmax(model_logits, -1)
+        final_lens_logits = lens.logits(acts["resid"][-1], n_layers).float()
+        final_top = final_lens_logits.argmax(-1)
+        max_diff = float((final_lens_logits - model_logits).abs().max())
+        model_top = model_logits.argmax(-1).tolist()
+        gap = (model_logp.max(-1).values - model_logp[ar, gen_tok]).tolist()
+        del final_lens_logits, model_logits, model_logp
+
+        per_layer = []
+        for i in range(n_layers):  # one layer at a time keeps memory to a few vocab-sized tensors
+            lp = torch.log_softmax(lens.logits(acts["resid"][i], i + 1).float(), -1)
+            top = lp.argmax(-1)
+            stats = {
+                "top_token_id": top.tolist(),
+                "p_top": lp[ar, top].exp().tolist(),
+                "p_final_token": lp[ar, final_top].exp().tolist(),
+                "p_gen_token": lp[ar, gen_tok].exp().tolist(),
+                "entropy_resid": _entropy(lp).tolist(),
+            }
+            del lp
+            for v in ("attn", "mlp"):
+                lpv = torch.log_softmax(component_lens.logits(acts[v][i], i + 1).float(), -1)
+                stats[f"entropy_{v}"] = _entropy(lpv).tolist()
+                del lpv
+            per_layer.append(stats)
 
     rows = []
-    for i in range(n_layers):
-        lp = logp["resid"][i]
-        top = lp.argmax(-1)
-        stats = {
-            "top_token_id": top.tolist(),
-            "p_top": lp[ar, top].exp().tolist(),
-            "p_final_token": lp[ar, final_top].exp().tolist(),
-            "p_gen_token": lp[ar, gen_tok].exp().tolist(),
-            "entropy_resid": _entropy(lp).tolist(),
-            "entropy_attn": _entropy(logp["attn"][i]).tolist(),
-            "entropy_mlp": _entropy(logp["mlp"][i]).tolist(),
-        }
+    for i, stats in enumerate(per_layer):
         for t, j in enumerate(tokens):
             rows.append(
                 {
@@ -170,28 +225,4 @@ def cache_answer(lm, lens, row: dict, span: AnswerSpan) -> list[dict]:
                     **{k: v[t] for k, v in stats.items()},
                 }
             )
-    return rows
-
-
-def model_output_check(lm, lens, row: dict, span: AnswerSpan) -> dict:
-    """Compare the lens at the last layer with the model's own logits at the same positions."""
-    import torch
-
-    prompt, gen = _ids(row["prompt_token_ids"]), _ids(row["gen_token_ids"])
-    P = len(prompt)
-    positions = [P + j - 1 for j in range(span.answer_token_start, span.answer_token_end)]
-    acts = capture(lm.model, torch.tensor([prompt + gen], device=lm.model.device), positions)
-    with torch.inference_mode():
-        lens_logits = lens.logits(acts["resid"][-1], len(acts["resid"])).float()
-    model_logits = acts["_logits"].float()
-    gen_tokens = gen[span.answer_token_start : span.answer_token_end]
-    logp = torch.log_softmax(model_logits, -1)
-    gen_idx = torch.tensor(gen_tokens, device=logp.device).unsqueeze(-1)
-    return {
-        "max_abs_logit_diff": float((lens_logits - model_logits).abs().max()),
-        "lens_top": lens_logits.argmax(-1).tolist(),
-        "model_top": model_logits.argmax(-1).tolist(),
-        "gen_tokens": gen_tokens,
-        # log p(top) - log p(generated) in a single forward pass. 0 when they agree.
-        "top_minus_gen_logprob": (logp.max(-1).values - logp.gather(-1, gen_idx).squeeze(-1)).tolist(),
-    }
+    return CacheResult(rows, max_diff, model_top, [gen[j] for j in tokens], gap)
