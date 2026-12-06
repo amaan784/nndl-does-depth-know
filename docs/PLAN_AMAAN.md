@@ -11,8 +11,13 @@ ddk/
   features.py      # question-level records for the three token-position variants
   baselines.py     # final confidence, mean answer-token log prob, named feature sets
   feature_run.py   # run directory -> features.parquet + features_meta.json
+  metrics.py       # auroc, risk-coverage, selective risk
+  bootstrap.py     # paired bootstrap over question ids
+  detector.py      # l2 logistic regression, split guard, validation selection
+  scorer.py        # frozen_config.yaml, scoring new records
 scripts/
   build_features.py
+  score.py
 ```
 
 ## Feature definitions
@@ -61,3 +66,34 @@ The mean answer-token log prob is recomputed from `token_logprobs` over the answ
 
 A pilot run labels every row `pilot`. The build looks up each question's real split (fit or val) from the pilot flags in `data/splits.csv`, after checking the file's hash against the run's, and records `split_source` in `features_meta.json`.
 Pilot records feed the pilot gate. They are not mixed with the full fit and val runs, which already hold the same questions.
+
+## Metrics
+
+The wrong answer is the positive class everywhere, and every score is an error risk, so larger means more likely wrong.
+
+- **AUROC** (`ddk/metrics.py`): the chance a random wrong answer outranks a random correct one, with ties counted half. A set holding one class returns NaN, never 0.5.
+- **Risk-coverage**: accept the lowest-risk answers first. Selective risk is the fraction wrong among accepted answers. Tied scores are accepted together.
+- **Paired bootstrap** (`ddk/bootstrap.py`): resample question IDs and apply each draw to every method, so differences are paired. A draw with one class is skipped for every method and counted. The seed, replicate count and skip count are saved with the result.
+
+The plan's scorer example (risks 0.10, 0.20, 0.80 for correct, wrong, correct) gives coverage 1/3, 2/3, 1 with risk 0, 1/2, 1/3 and AUROC 0.50, and the tests check it.
+
+## Detector and selection
+
+- `ddk/detector.py` fits an L2 logistic regression with Newton steps on log loss plus `l2 / 2` times the squared weights. The bias is not penalized. This is the same objective as scikit-learn with `C = 1 / l2`. A test checks the penalized gradient is zero at the returned weights, and another compares the coefficients with scikit-learn when it is installed.
+- Scaling is learned from the fit records only. A constant column is left unscaled.
+- Fitting refuses any record whose split is not `fit`, and the validation comparison refuses any record whose split is not `val`. Test IDs cannot reach a fit or a selection.
+- Fitting and validation also refuse a question that appears twice within a variant, for example pilot records next to the full run or a sampled run.
+- Candidates are every (variant, feature set) pair from `candidate_feature_sets`, plus d, f and r added to each variant's best published readout. All candidates are scored on the answers that are `ok` under every variant, so they share one denominator.
+- Selection rule, recorded before selecting and saved with the result: highest validation AUROC, ties within 1e-9 go to fewer feature columns, then variant name, then feature set name.
+
+## Freeze and score
+
+`ddk/scorer.py` writes `frozen_config.yaml` with the model and lens it belongs to, the feature schema version, the variant, the ordered columns, scaling, coefficients, label column, positive class, the selection rule that was applied, the full validation table, and the fit and val runs' source fields (run ID, seed, precision, revisions, cache schema). `seed` is the held-out bootstrap seed, since fitting is deterministic.
+Freezing refuses fit and val features from different models, lenses or feature schemas, a selection that is not the rule's winner, and a detector whose columns do not match the selected set.
+
+```bash
+python scripts/score.py --frozen frozen_config.yaml --features-dir <run_dir> --out heldout_scores.parquet
+```
+
+Scoring refuses features from another model revision, lens, layer count or feature schema. Records that are not `ok` keep their status and get no risk.
+Validation scored every candidate on answers that are `ok` under every variant. Held-out scoring keeps every `ok` record of the frozen variant, so its N can be larger than the validation N.
