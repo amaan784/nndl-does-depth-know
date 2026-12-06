@@ -55,6 +55,10 @@ def main() -> None:
             from ddk.tuned_lens import load_lens
 
             lens = load_lens(args.lens, lm.model, lm.name, lm.revision)
+            trained = (getattr(lens, "meta", None) or {}).get("model_precision")
+            if trained != lm.precision:
+                print(f"warning: tuned lens trained at {trained}, run is {lm.precision}. "
+                      f"The manifest records lens_precision_matches_run: false", file=sys.stderr)
         else:
             lens = LogitLens(lm.model)
     print(f"{cfg.run_id}: {lm.name}@{lm.revision[:8]} on {lm.device} ({lm.dtype}), "

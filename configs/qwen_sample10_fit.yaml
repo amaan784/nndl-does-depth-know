@@ -1,0 +1,16 @@
+run_id: qwen25-1.5b_sample10_fit
+model:
+  name: Qwen/Qwen2.5-1.5B-Instruct
+  revision: 989aa7980e4cf806f80c7fef2b1adb7bc71aa306
+  precision: fp16
+data:
+  split: fit
+decoding:
+  max_new_tokens: 32
+  do_sample: true
+  temperature: 1.0        # pure sampling: top_k off, top_p 1.0 (see generation_settings)
+  num_samples: 10         # sample_idx 0..9 per question, each batch seeded from (seed, batch start)
+seed: 0
+device: auto
+batch_size: 8           # 8 questions x 10 samples = 80 sequences per generate call
+checkpoint_every: 500

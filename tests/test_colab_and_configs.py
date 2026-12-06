@@ -80,7 +80,7 @@ def test_limit_slices_records_with_or_without_lens(monkeypatch, tmp_path, lens):
     seen = {}
     records = [{"question_id": f"q{i}", "question": "?", "aliases": ["a"]} for i in range(20)]
     monkeypatch.setattr(mod, "load_records", lambda split, f: records)
-    monkeypatch.setattr(mod, "load_model", lambda m, d: type("LM", (), {"model": None, "name": "n", "revision": "r" * 8, "device": "cpu", "dtype": "f"})())
+    monkeypatch.setattr(mod, "load_model", lambda m, d: type("LM", (), {"model": None, "name": "n", "revision": "r" * 8, "device": "cpu", "dtype": "f", "precision": "fp16"})())
     monkeypatch.setattr(mod, "LogitLens", lambda m: type("L", (), {"name": "logit"})())
     monkeypatch.setitem(sys.modules, "ddk.tuned_lens", type(sys)("ddk.tuned_lens"))
     sys.modules["ddk.tuned_lens"].load_lens = lambda *a: type("L", (), {"name": "tuned"})()
@@ -95,3 +95,15 @@ def test_limit_slices_records_with_or_without_lens(monkeypatch, tmp_path, lens):
     mod.main()
     assert seen["n"] == 5
     assert seen["run_id"] == "qwen25-1.5b_fp16_pilot_first5" + ("_tuned" if lens else "")
+
+
+def test_notebook_shell_lines_expand_in_ipython():
+    """IPython expands {name} in ! lines, but leaves the whole line unexpanded if any {...} is
+    not valid Python (for example a shell ${VAR[0]}). Then {OUT} reaches the script literally."""
+    for line in _code().splitlines():
+        line = line.strip()
+        if not line.startswith("!"):
+            continue
+        assert "${" not in line and "$(" not in line, line
+        for expr in re.findall(r"\{([^{}]*)\}", line):
+            assert re.fullmatch(r"[A-Za-z_]\w*", expr), f"{expr!r} in {line}"

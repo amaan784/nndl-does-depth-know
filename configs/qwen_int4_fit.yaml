@@ -1,0 +1,14 @@
+run_id: qwen25-1.5b_int4_fit
+model:
+  name: Qwen/Qwen2.5-1.5B-Instruct
+  revision: 989aa7980e4cf806f80c7fef2b1adb7bc71aa306
+  precision: int4         # bitsandbytes, CUDA only. Settings in ddk/models.py QUANT_SETTINGS
+data:
+  split: fit
+decoding:
+  max_new_tokens: 32
+  do_sample: false
+seed: 0
+device: auto            # must resolve to cuda, fails early otherwise
+batch_size: 8
+checkpoint_every: 500

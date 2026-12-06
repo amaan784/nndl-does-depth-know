@@ -111,6 +111,13 @@ def check_manifest(man: dict, answers: pd.DataFrame, layers: pd.DataFrame) -> di
         vals = set(answers[col].tolist())
         if vals != {man.get(field)}:
             fails.append(f"answers {col} {sorted(map(str, vals))[:3]} differs from manifest {man.get(field)!r}")
+    from ddk.models import quantization_settings
+
+    if man.get("precision") and man.get("quantization") != quantization_settings(man["precision"]):
+        fails.append(f"quantization {man.get('quantization')} does not match precision {man['precision']!r}")
+    trained = (man.get("lens_meta") or {}).get("model_precision")
+    if "lens_precision_matches_run" in man and man["lens_precision_matches_run"] != (trained is None or trained == man.get("precision")):
+        fails.append("lens_precision_matches_run disagrees with lens_meta and precision")
     if len(layers) and set(layers["lens"]) != {man.get("lens")}:
         fails.append(f"token_layers lens {sorted(set(layers['lens']))} differs from manifest {man.get('lens')!r}")
     return _result("manifest", len(MANIFEST_FIELDS), fails)

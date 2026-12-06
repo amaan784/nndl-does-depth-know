@@ -312,3 +312,10 @@ def test_script_fails_unfinished_and_skips_generation_only_runs(tmp_path, tiny_l
 
 def test_script_rejects_negative_recompute(monkeypatch):
     assert _main(monkeypatch, "--recompute", "-1", "--run-dir", "x") == 2
+
+
+def test_script_names_a_missing_or_empty_root(tmp_path, monkeypatch, capsys):
+    assert _main(monkeypatch, "--root", "{OUT}") == 2
+    assert "'{OUT}' is not a directory" in capsys.readouterr().err
+    assert _main(monkeypatch, "--root", str(tmp_path)) == 2
+    assert f"no run directories under {str(tmp_path)!r}" in capsys.readouterr().err

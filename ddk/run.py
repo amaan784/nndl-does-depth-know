@@ -66,10 +66,22 @@ def run_start() -> dict:
     return {"started_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"), **git_state()}
 
 
-def manifest(cfg: RunConfig, lm_info: dict, batch_size: int, n_questions: int, start: dict) -> dict:
+def library_versions() -> dict:
+    """Versions that can change outputs. bitsandbytes only where installed (CUDA runs)."""
+    import importlib.metadata as md
+
     import torch
     import transformers
 
+    out = {"python": platform.python_version(), "torch": torch.__version__, "transformers": transformers.__version__}
+    try:
+        out["bitsandbytes"] = md.version("bitsandbytes")
+    except md.PackageNotFoundError:
+        pass
+    return out
+
+
+def manifest(cfg: RunConfig, lm_info: dict, batch_size: int, n_questions: int, start: dict) -> dict:
     from ddk.data.splits import DATASET, DATASET_REVISION, SUBSET
     from ddk.generate import generation_settings
 
@@ -90,6 +102,7 @@ def manifest(cfg: RunConfig, lm_info: dict, batch_size: int, n_questions: int, s
         "decoding": vars(cfg.decoding),
         "generation_settings": generation_settings(cfg.decoding),
         "hub_generation_config_replaced": lm_info.get("hub_generation_config"),
+        "quantization": lm_info.get("quantization"),
         "batch_size": batch_size,
         "prompt_version": PROMPT_VERSION,
         "grader_version": GRADER_VERSION,
@@ -98,10 +111,6 @@ def manifest(cfg: RunConfig, lm_info: dict, batch_size: int, n_questions: int, s
         "dataset_subset": SUBSET,
         "dataset_revision": DATASET_REVISION,
         "splits_file_sha256": sha256_file(cfg.data.splits_file),
-        "versions": {
-            "python": platform.python_version(),
-            "torch": torch.__version__,
-            "transformers": transformers.__version__,
-        },
+        "versions": library_versions(),
         "platform": platform.platform(),
     }

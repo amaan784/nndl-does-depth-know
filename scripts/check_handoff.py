@@ -113,9 +113,11 @@ def main() -> None:
     args = ap.parse_args()
     if args.recompute < 0:
         ap.error("--recompute must be 0 or more")
+    if args.root and not Path(args.root).is_dir():
+        ap.error(f"--root {args.root!r} is not a directory")
     dirs = [Path(d) for d in args.run_dir] + (find_runs(Path(args.root)) if args.root else [])
     if not dirs:
-        ap.error("no run directories given or found")
+        ap.error(f"no run directories under {args.root!r}" if args.root else "give --root or --run-dir")
 
     models = Models(args.device, args.lens_dir)
     ok = True
