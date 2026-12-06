@@ -20,6 +20,7 @@ def main() -> None:
     parser.add_argument("--semantic", nargs=2, action="append", default=[], metavar=("MODEL", "PARQUET"))
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--replicates", type=int, default=None, help="defaults to the frozen metric settings")
+    parser.add_argument("--splits", default="data/splits.csv", help="the test ids the features must cover")
     args = parser.parse_args()
 
     runs = {}
@@ -29,8 +30,10 @@ def main() -> None:
         runs[model] = (frozen_path, features_dir)
     semantic = {}
     for model, path in args.semantic:
+        if model in semantic:
+            raise SystemExit(f"semantic entropy for {model!r} is given twice")
         semantic[model] = path
-    table = write_main_table(runs, args.out_dir, semantic, args.replicates)
+    table = write_main_table(runs, args.out_dir, semantic, args.replicates, args.splits)
     columns = ["model", "evaluated_on", "method", "n", "auroc", "auroc_low", "auroc_high"]
     print(table[columns].to_string(index=False))
 

@@ -156,7 +156,7 @@ The plan's scorer example (risks 0.10, 0.20, 0.80 for correct, wrong, correct) g
 
 ## Freeze and score
 
-`ddk/scorer.py` writes `frozen_config.yaml` with the model and lens it belongs to, the feature schema version, the variant, the ordered columns, scaling, coefficients, label column, positive class, the selection rule that was applied, the full validation table, and the fit and val runs' source fields (run ID, seed, precision, revisions, cache schema). `seed` is the held-out bootstrap seed, since fitting is deterministic.
+`ddk/scorer.py` writes `frozen_config.yaml` with the model and lens it belongs to, the feature schema version, the variant, the ordered columns, scaling, coefficients, label column, positive class, the selection rule that was applied, the full validation table, and the fit and val runs' source fields (run ID, seed, precision, revisions, cache schema). `seed` is the held-out bootstrap seed, since fitting is deterministic. The frozen schema is 2: it adds the prespecified detectors, the metric settings, the feature schema and both runs' source fields.
 Freezing refuses fit and val features from different models, lenses or feature schemas, a selection that is not the rule's winner, and a detector whose columns do not match the selected set.
 
 ```bash
@@ -184,8 +184,11 @@ python scripts/main_table.py --out-dir <dir> \
     --semantic qwen <semantic_entropy.parquet>
 ```
 
-- Only test records are read, and only those with status `ok` under the frozen variant are scored. Excluded records are counted per status in `main_table_meta.json`.
-- Methods: unfitted final confidence (the reference), unfitted mean log prob, every prespecified detector except the one-column confidence and log prob fits (they only rescale the baselines), and the selected detector.
+- Only test records are read, one per question, and only those with status `ok` under the frozen variant are scored. Every record must be a test question in `--splits` (default `data/splits.csv`). `main_table_meta.json` counts the test questions in that file, the records evaluated, the records excluded per status and the test questions with no record, so a `--limit` run shows how much of the split it covers.
+- Test features must have the precision the detector was fitted on. Quantized runs go through `scripts/score.py` for the precision study, not into this table.
+- Methods: unfitted final confidence (the reference), unfitted mean log prob, every prespecified detector except the one-column confidence and log prob fits (they only rescale the baselines), and the selected detector. The selected set appears once, as `selected`.
 - Each row of `main_table.csv` gives N, the number wrong, AUROC with its paired percentile interval, the gap to final confidence with its paired interval, and AURC. The bootstrap uses the frozen seed and replicate count.
-- The semantic-entropy rows use only subset questions that are `ok` under the frozen variant, with final confidence, the selected detector and semantic entropy all on those same questions.
-- `risk_coverage.pdf` plots selective risk against coverage for final confidence and the selected detector, one panel per model with its N. `heldout_scores.parquet` keeps every method's risk per question.
+- The semantic-entropy rows score every method above plus semantic entropy on the same subset questions, those that are `ok` under the frozen variant. The semantic entropy must come from the model and revision the detector was frozen for. Subset questions left out are counted by reason.
+- The meta file also records each model's frozen config path and hash, the test features' source fields, the semantic entropy file's hash and meta, the splits file hash and the git commit.
+- `risk_coverage.pdf` plots selective risk against coverage for final confidence and the selected detector, one panel per model with its N. Each step is drawn up to the coverage its tie group reaches. `heldout_scores.parquet` keeps every method's risk per question.
+- Rerunning on the same files gives the same N, AUROC, gaps and AURC, and the same interval ends on the same NumPy version, since the seed and the draws are frozen.
