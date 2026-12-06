@@ -1,0 +1,139 @@
+"""meaning clusters and their entropy, with a fake entailment model that needs no download"""
+
+import math
+import runpy
+import sys
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from ddk.semantic_entropy import (
+    SUBSET_SEED,
+    cluster_answers,
+    cluster_entropy,
+    max_entropy,
+    pick_subset,
+    same_meaning,
+)
+
+ROOT = Path(__file__).resolve().parents[1]
+QUESTION = "What is the capital of France?"
+# each answer's facts, a claim entails another when it holds all of the other's facts
+FACTS = {
+    "Paris": {"paris"},
+    "the city of Paris": {"paris"},
+    "Paris, France": {"paris", "france"},
+    "France": {"france"},
+    "Lyon": {"lyon"},
+}
+
+
+def fake_entails(premise, hypothesis):
+    premise_answer = premise[len(QUESTION) + 1:]
+    hypothesis_answer = hypothesis[len(QUESTION) + 1:]
+    return FACTS[hypothesis_answer] <= FACTS[premise_answer]
+
+
+def never_called(premise, hypothesis):
+    raise AssertionError("the entailment model should not be needed here")
+
+
+def test_ten_samples_in_one_cluster_give_zero():
+    value = cluster_entropy([0] * 10)
+    assert value == 0.0
+    assert math.copysign(1.0, value) == 1.0
+
+
+def test_ten_meanings_give_log_ten():
+    assert cluster_entropy(list(range(10))) == pytest.approx(math.log(10))
+    assert max_entropy() == pytest.approx(math.log(10))
+
+
+def test_entropy_by_hand():
+    assert cluster_entropy([0] * 5 + [1] * 5) == pytest.approx(math.log(2))
+    expected = -(0.7 * math.log(0.7) + 0.2 * math.log(0.2) + 0.1 * math.log(0.1))
+    assert cluster_entropy([0] * 7 + [1] * 2 + [2]) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("labels,message", [([], "at least one"), ([0, -1], "non-negative")])
+def test_invalid_labels_are_rejected(labels, message):
+    with pytest.raises(ValueError, match=message):
+        cluster_entropy(labels)
+
+
+def test_clusters_need_entailment_both_ways():
+    answers = ["Paris", "the city of Paris", "Lyon", "Paris, France", "France", "paris"]
+    # paris, france entails paris but not the other way, so they stay apart
+    assert cluster_answers(QUESTION, answers, fake_entails) == [0, 0, 1, 2, 3, 0]
+
+
+def test_equal_normalized_text_needs_no_model():
+    assert cluster_answers(QUESTION, ["Paris", "paris.", "PARIS", "The Paris"], never_called) == [0, 0, 0, 0]
+
+
+def test_empty_answers_form_their_own_meaning():
+    assert cluster_answers(QUESTION, ["", "Paris", " ", "Paris"], never_called) == [0, 1, 0, 1]
+
+
+def test_question_goes_in_front_of_each_answer():
+    calls = []
+
+    def recording(premise, hypothesis):
+        calls.append((premise, hypothesis))
+        return True
+
+    assert same_meaning(QUESTION, "Paris", "Lyon", recording)
+    assert calls == [(f"{QUESTION} Paris", f"{QUESTION} Lyon"), (f"{QUESTION} Lyon", f"{QUESTION} Paris")]
+
+
+def fake_splits():
+    rows = []
+    for index in range(30):
+        rows.append({"question_id": f"t{index:02d}", "split": "test"})
+    for index in range(10):
+        rows.append({"question_id": f"f{index:02d}", "split": "fit"})
+    return pd.DataFrame(rows)
+
+
+def test_subset_is_seeded_and_drawn_from_test_only():
+    first = pick_subset(fake_splits(), size=10, seed=3)
+    again = pick_subset(fake_splits(), size=10, seed=3)
+    other = pick_subset(fake_splits(), size=10, seed=4)
+    assert first["question_id"].tolist() == again["question_id"].tolist()
+    assert first["question_id"].tolist() != other["question_id"].tolist()
+    assert first["question_id"].str.startswith("t").all()
+    assert first["question_id"].is_unique and len(first) == 10
+
+
+@pytest.mark.parametrize("size", [0, 31])
+def test_subset_size_outside_the_pool_is_rejected(size):
+    with pytest.raises(ValueError, match="cannot draw"):
+        pick_subset(fake_splits(), size=size)
+
+
+def test_repeated_ids_are_rejected():
+    splits = pd.concat([fake_splits(), fake_splits().iloc[:1]], ignore_index=True)
+    with pytest.raises(ValueError, match="unique"):
+        pick_subset(splits, size=5)
+
+
+def test_committed_subset_matches_its_seed():
+    splits = pd.read_csv(ROOT / "data" / "splits.csv", dtype={"question_id": str})
+    saved = pd.read_csv(ROOT / "data" / "semantic_subset.csv", dtype={"question_id": str})
+    test_ids = set(splits.loc[splits["split"] == "test", "question_id"])
+    assert len(saved) == 500 and saved["question_id"].is_unique
+    assert set(saved["question_id"]) <= test_ids
+    assert (saved["subset_seed"] == SUBSET_SEED).all()
+    # the committed file is the record, this only shows the script and seed produced it
+    redrawn = pick_subset(splits)
+    assert saved["question_id"].tolist() == redrawn["question_id"].tolist()
+
+
+def test_script_refuses_to_redraw_without_force(tmp_path, monkeypatch):
+    out = tmp_path / "subset.csv"
+    out.write_text("question_id\n")
+    argv = ["pick_semantic_subset.py", "--splits", str(ROOT / "data" / "splits.csv"), "--out", str(out)]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit, match="already exists"):
+        runpy.run_path(str(ROOT / "scripts" / "pick_semantic_subset.py"), run_name="__main__")
