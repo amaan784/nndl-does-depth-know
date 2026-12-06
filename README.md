@@ -11,7 +11,7 @@ pip install -r requirements.txt -e .
 pytest
 ```
 
-**Colab (CUDA, required for 8-bit / 4-bit):**
+**Colab (CUDA, required for 8-bit / 4-bit):** open `notebooks/colab.ipynb` in Colab (File > Open notebook > GitHub), or set up by hand:
 ```python
 !git clone https://github.com/amaan784/nndl-does-depth-know.git
 %cd nndl-does-depth-know

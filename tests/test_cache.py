@@ -1,6 +1,7 @@
 """Cache alignment tests on tiny local models (no downloads)."""
 
 import json
+import math
 
 import pandas as pd
 import pytest
@@ -293,3 +294,61 @@ def test_cache_run_refuses_shifted_generation_logprobs(tmp_path, tiny_lm):
     with pytest.raises(AlignmentError):
         cache_run(run, tiny_lm, LogitLens(tiny_lm.model))
     assert json.loads((run / "alignment_check.json").read_text())["max_gen_logprob_diff"] > 0.5
+
+
+# --- alignment bound: NaN, rare outliers, real position shifts ---------------------------------
+
+def _stats(**kw):
+    base = {"max_abs_logit_diff": 0.01, "max_gen_logprob_diff": 0.02, "max_top_minus_gen_logprob": 0.0,
+            "gen_diff_over_soft": 0, "agree": 100, "total": 100}
+    return {**base, **kw}
+
+
+def _answers_frame():
+    return pd.DataFrame({"trace_status": ["ok"]})
+
+
+@pytest.mark.parametrize("key", ["max_abs_logit_diff", "max_gen_logprob_diff", "max_top_minus_gen_logprob"])
+def test_alignment_check_fails_on_nan(key):
+    from ddk.cache_run import alignment_check
+
+    assert alignment_check(_stats(), _answers_frame(), "logit")["passed"]
+    assert not alignment_check(_stats(**{key: float("nan")}), _answers_frame(), "logit")["passed"]
+
+
+def test_nan_survives_stat_merging():
+    from ddk.cache_run import _max, merge_stats
+
+    assert math.isnan(_max([0.0, float("nan"), 0.5]))
+    merged = merge_stats([_stats(), _stats(max_gen_logprob_diff=float("nan"))])
+    assert math.isnan(merged["max_gen_logprob_diff"])
+
+
+def test_alignment_check_tolerates_rare_outliers_but_not_drift():
+    from ddk.cache_run import alignment_check
+
+    ok = lambda **kw: alignment_check(_stats(**kw), _answers_frame(), "logit")["passed"]
+    assert ok(max_gen_logprob_diff=0.3, gen_diff_over_soft=1, total=1000)  # 0.1% over soft
+    assert not ok(max_gen_logprob_diff=0.3, gen_diff_over_soft=20, total=1000)  # 2% over soft
+    assert not ok(max_gen_logprob_diff=1.5, gen_diff_over_soft=1, total=1000)  # one token over hard
+
+
+@pytest.mark.parametrize("shift", [-1, 1])
+def test_off_by_one_position_fails_alignment(tmp_path, tiny_lm, monkeypatch, shift):
+    """Simulate the bug the check guards against: reading positions one off from P + j - 1."""
+    import ddk.cache as cache
+    from ddk.cache_run import AlignmentError, cache_run
+
+    run = _write_run(tmp_path, tiny_lm)
+    real = cache.capture
+
+    def shifted(model, input_ids, positions):
+        n = input_ids.shape[1]
+        return real(model, input_ids, [min(max(p + shift, 0), n - 1) for p in positions])
+
+    monkeypatch.setattr(cache, "capture", shifted)
+    with pytest.raises(AlignmentError):
+        cache_run(run, tiny_lm, LogitLens(tiny_lm.model))
+    check = json.loads((run / "alignment_check.json").read_text())
+    assert check["lens_vs_model_max_abs_logit_diff"] <= 0.1  # the lens check alone cannot see a shift
+    assert check["gen_diff_over_soft"] / check["answer_tokens"] > 0.01

@@ -1,9 +1,10 @@
 """Generate, grade and cache one run config, with checkpoints every `checkpoint_every` questions.
 
-    python scripts/run.py --config configs/qwen_fp16_pilot.yaml [--lens DIR] [--no-cache] [--limit N]
+    python scripts/run.py --config configs/qwen_fp16_pilot.yaml [--lens DIR] [--no-cache] [--limit N] [--output-dir DIR]
 
 Re-running the same command resumes an interrupted run. Run from the repo root.
-Outputs go to <output_dir>/<run_id>/ (point output_dir at Drive on Colab).
+Outputs go to <output_dir>/<run_id>/. On Colab pass --output-dir on Drive. The output directory
+is not part of the resume check, so a run directory can be moved and resumed.
 """
 
 from __future__ import annotations
@@ -26,12 +27,18 @@ def main() -> None:
     ap.add_argument("--lens", default=None, help="tuned lens directory. Default: logit lens")
     ap.add_argument("--no-cache", action="store_true", help="generate and grade only")
     ap.add_argument("--limit", type=int, default=None, help="first N questions only. Changes run_id")
+    ap.add_argument("--output-dir", default=None, help="override the config's output_dir (for example on Drive)")
     args = ap.parse_args()
 
+    if args.limit is not None and args.limit < 1:
+        ap.error("--limit must be at least 1")
     cfg = load_config(args.config)
-    if args.limit:
+    if args.output_dir:
+        cfg = dataclasses.replace(cfg, output_dir=args.output_dir)
+    records = load_records(cfg.data.split, cfg.data.splits_file)
+    if args.limit is not None:
         cfg = dataclasses.replace(cfg, run_id=f"{cfg.run_id}_first{args.limit}")
-    records = load_records(cfg.data.split, cfg.data.splits_file)[: args.limit]
+        records = records[: args.limit]
     lm = load_model(cfg.model, cfg.device)
     lens = None
     if not args.no_cache:

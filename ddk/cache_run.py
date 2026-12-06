@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,23 +15,45 @@ from ddk.run import git_state
 
 SPAN_COLUMNS = ["answer_token_start", "answer_token_end", "first_content_token_idx", "mean_answer_logprob", "trace_status"]
 MAX_LOGIT_DIFF = 0.1  # last-layer lens vs model logits (fp16 resolution is about 0.016)
-MAX_GEN_LOGPROB_DIFF = 0.1  # single-pass log p(generated token) vs the log prob recorded at generation
+# Single-pass log p(generated token) vs the log prob recorded at generation. fp16 batch effects
+# give rare outliers (pilot: max 0.043, 99th percentile 0.018), and int8 / large sampled batches
+# may give more. A misalignment shifts nearly every token. So: a soft bound that only a small
+# fraction of tokens may exceed, and a hard bound no token may exceed.
+GEN_DIFF_SOFT = 0.1
+GEN_DIFF_MAX_FRACTION_OVER_SOFT = 0.01
+GEN_DIFF_HARD = 1.0
 
 
 class AlignmentError(RuntimeError):
     pass
 
 
+def _fsync(path: Path) -> None:
+    with open(path, "rb+") as f:
+        os.fsync(f.fileno())
+
+
 def _atomic_parquet(df: pd.DataFrame, path: Path) -> None:
+    """Write to a temp file, flush it to disk, then rename over the target."""
     tmp = path.with_name(path.name + ".tmp")
     df.to_parquet(tmp, index=False)
+    _fsync(tmp)
     os.replace(tmp, path)
 
 
 def _atomic_text(text: str, path: Path) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(text)
+    _fsync(tmp)
     os.replace(tmp, path)
+
+
+def _max(values) -> float:
+    """Max that propagates NaN (the builtin max silently drops it after the first element)."""
+    vals = list(values)
+    if any(math.isnan(v) for v in vals):
+        return math.nan
+    return max(vals, default=0.0)
 
 
 def cache_frame(answers: pd.DataFrame, lm, lens, progress=lambda it: it) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
@@ -40,16 +63,18 @@ def cache_frame(answers: pd.DataFrame, lm, lens, progress=lambda it: it) -> tupl
     """
     answers = answers.drop(columns=[c for c in SPAN_COLUMNS if c in answers.columns]).reset_index(drop=True)
     spans, rows = [], []
-    stats = {"max_abs_logit_diff": 0.0, "max_gen_logprob_diff": 0.0, "max_top_minus_gen_logprob": 0.0, "agree": 0, "total": 0}
+    stats = {"max_abs_logit_diff": 0.0, "max_gen_logprob_diff": 0.0, "max_top_minus_gen_logprob": 0.0,
+             "gen_diff_over_soft": 0, "agree": 0, "total": 0}
     for rec in progress(answers.to_dict("records")):
         span = answer_span(lm.tokenizer, rec)
         spans.append(vars(span))
         res = cache_answer(lm, lens, rec, span)
         rows.extend(res.rows)
         if res.gen_tokens:
-            stats["max_abs_logit_diff"] = max(stats["max_abs_logit_diff"], res.max_abs_logit_diff)
-            stats["max_top_minus_gen_logprob"] = max([stats["max_top_minus_gen_logprob"], *res.top_minus_gen_logprob])
-            stats["max_gen_logprob_diff"] = max([stats["max_gen_logprob_diff"], *res.gen_logprob_diff])
+            stats["max_abs_logit_diff"] = _max([stats["max_abs_logit_diff"], res.max_abs_logit_diff])
+            stats["max_top_minus_gen_logprob"] = _max([stats["max_top_minus_gen_logprob"], *res.top_minus_gen_logprob])
+            stats["max_gen_logprob_diff"] = _max([stats["max_gen_logprob_diff"], *res.gen_logprob_diff])
+            stats["gen_diff_over_soft"] += sum(not (d <= GEN_DIFF_SOFT) for d in res.gen_logprob_diff)
             stats["agree"] += sum(a == b for a, b in zip(res.model_top, res.gen_tokens))
             stats["total"] += len(res.gen_tokens)
     span_df = pd.DataFrame(spans, columns=SPAN_COLUMNS)
@@ -59,21 +84,26 @@ def cache_frame(answers: pd.DataFrame, lm, lens, progress=lambda it: it) -> tupl
 
 def merge_stats(parts: list[dict]) -> dict:
     return {
-        "max_abs_logit_diff": max((p["max_abs_logit_diff"] for p in parts), default=0.0),
-        "max_top_minus_gen_logprob": max((p["max_top_minus_gen_logprob"] for p in parts), default=0.0),
-        "max_gen_logprob_diff": max((p["max_gen_logprob_diff"] for p in parts), default=0.0),
+        "max_abs_logit_diff": _max(p["max_abs_logit_diff"] for p in parts),
+        "max_top_minus_gen_logprob": _max(p["max_top_minus_gen_logprob"] for p in parts),
+        "max_gen_logprob_diff": _max(p["max_gen_logprob_diff"] for p in parts),
+        "gen_diff_over_soft": sum(p["gen_diff_over_soft"] for p in parts),
         "agree": sum(p["agree"] for p in parts),
         "total": sum(p["total"] for p in parts),
     }
 
 
-def alignment_check(stats: dict, answers: pd.DataFrame, lens_name: str,
-                    max_logit_diff: float = MAX_LOGIT_DIFF, max_gen_diff: float = MAX_GEN_LOGPROB_DIFF) -> dict:
+def alignment_check(stats: dict, answers: pd.DataFrame, lens_name: str, max_logit_diff: float = MAX_LOGIT_DIFF,
+                    soft: float = GEN_DIFF_SOFT, max_fraction: float = GEN_DIFF_MAX_FRACTION_OVER_SOFT,
+                    hard: float = GEN_DIFF_HARD) -> dict:
     """Two bounds, valid for greedy and sampled runs alike.
 
     1. The last-layer lens reproduces the model's output logits.
-    2. At every cached position, the single forward pass gives the generated token the log
-       prob recorded during generation. Reading the wrong position breaks this.
+    2. At cached positions, the single forward pass gives the generated token the log prob
+       recorded during generation: no token more than `hard` away and at most `max_fraction`
+       of tokens more than `soft` away. Reading the wrong position breaks this for nearly
+       every token.
+    Any non-finite statistic fails the check.
     max_top_minus_gen_logprob is reported for greedy runs (0 except at fp16 near-ties) but
     not bounded, because sampled tokens are not argmax.
     """
@@ -83,11 +113,20 @@ def alignment_check(stats: dict, answers: pd.DataFrame, lens_name: str,
         "model_top_equals_generated": stats["agree"],
         "answer_tokens": stats["total"],
         "max_gen_logprob_diff": stats["max_gen_logprob_diff"],
+        "gen_diff_over_soft": stats["gen_diff_over_soft"],
         "max_top_minus_gen_logprob": stats["max_top_minus_gen_logprob"],
-        "bounds": {"max_logit_diff": max_logit_diff, "max_gen_logprob_diff": max_gen_diff},
+        "bounds": {"max_logit_diff": max_logit_diff, "gen_diff_soft": soft,
+                   "gen_diff_max_fraction_over_soft": max_fraction, "gen_diff_hard": hard},
         "trace_status": {k: int(v) for k, v in answers["trace_status"].value_counts().items()},
     }
-    check["passed"] = stats["max_abs_logit_diff"] <= max_logit_diff and stats["max_gen_logprob_diff"] <= max_gen_diff
+    finite = all(math.isfinite(stats[k]) for k in ("max_abs_logit_diff", "max_gen_logprob_diff", "max_top_minus_gen_logprob"))
+    over = stats["gen_diff_over_soft"] / max(1, stats["total"])
+    check["passed"] = bool(
+        finite
+        and stats["max_abs_logit_diff"] <= max_logit_diff
+        and stats["max_gen_logprob_diff"] <= hard
+        and over <= max_fraction
+    )
     return check
 
 
@@ -104,8 +143,7 @@ def cache_manifest_fields(lm, lens, n_layer_rows: int) -> dict:
     }
 
 
-def cache_run(run_dir: str | Path, lm, lens, progress=lambda it: it,
-              max_logit_diff: float = MAX_LOGIT_DIFF, max_gen_diff: float = MAX_GEN_LOGPROB_DIFF) -> dict:
+def cache_run(run_dir: str | Path, lm, lens, progress=lambda it: it) -> dict:
     """Build the cache for one run directory. Re-running replaces earlier cache outputs.
 
     Writes nothing but alignment_check.json if the alignment bounds are exceeded.
@@ -115,7 +153,7 @@ def cache_run(run_dir: str | Path, lm, lens, progress=lambda it: it,
     if answers.empty:
         raise ValueError(f"{run / 'answers.parquet'} has no rows")
     answers, layers, stats = cache_frame(answers, lm, lens, progress)
-    check = alignment_check(stats, answers, lens.name, max_logit_diff, max_gen_diff)
+    check = alignment_check(stats, answers, lens.name)
     _atomic_text(json.dumps(check, indent=2) + "\n", run / "alignment_check.json")
     if not check["passed"]:
         raise AlignmentError(f"alignment out of bounds, nothing written: {check}")

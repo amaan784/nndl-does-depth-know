@@ -157,3 +157,111 @@ def test_duplicate_question_ids_rejected(tmp_path, tiny_lm):
 
 def test_batch_seed_differs_per_batch():
     assert batch_seed(0, 0) != batch_seed(0, 4) != batch_seed(1, 0)
+
+
+# --- review fixes: lost shards, fingerprint scope, sessions, input checks -------------------
+
+def _interrupt(tmp_path, lm, run_id, fail_on_call=5, **kw):
+    """Run until the given generate call, leaving chunks 0 and 8 done (batches of 4, chunks of 8)."""
+    cfg = _cfg(tmp_path, run_id, **kw)
+    with pytest.raises(KeyboardInterrupt):
+        run(cfg, lm, RECORDS, lens=LogitLens(lm.model), generate_fn=Recorder(fail_on_call=fail_on_call), log=lambda s: None)
+    return cfg
+
+
+@pytest.mark.parametrize("damage", ["delete_layers", "truncate_answers"])
+def test_resume_redoes_chunks_whose_shards_are_lost(tmp_path, tiny_lm, damage):
+    """Drive can sync progress.json without a shard. The resume detects it and redoes from there."""
+    _, clean_answers, clean_layers = _clean(tmp_path, tiny_lm)
+    cfg = _interrupt(tmp_path, tiny_lm, "lost")
+    shards = tmp_path / "lost" / "shards"
+    assert json.loads((tmp_path / "lost" / "progress.json").read_text())["done"] == 16
+    if damage == "delete_layers":
+        (shards / "layers_000008.parquet").unlink()
+    else:
+        (shards / "answers_000008.parquet").write_bytes(b"PAR1 truncated")
+    rec, logs = Recorder(), []
+    run(cfg, tiny_lm, RECORDS, lens=LogitLens(tiny_lm.model), generate_fn=rec, log=logs.append)
+    assert sum(len(b) for b in rec.batches) == N - 8  # chunk 0 kept, chunks 8 and 16 redone
+    assert any("missing or incomplete" in line for line in logs)
+    answers, layers = _outputs(tmp_path, "lost")
+    pd.testing.assert_frame_equal(answers.drop(columns="run_id"), clean_answers.drop(columns="run_id"))
+    pd.testing.assert_frame_equal(layers.drop(columns="run_id"), clean_layers.drop(columns="run_id"))
+
+
+def test_finalized_run_with_missing_outputs_is_rebuilt(tmp_path, tiny_lm, monkeypatch):
+    import ddk.runner as runner
+
+    monkeypatch.setattr(runner, "_cleanup", lambda out: None)  # crash during cleanup: shards remain
+    _clean(tmp_path, tiny_lm)
+    monkeypatch.undo()
+    _, before_layers = _outputs(tmp_path, "clean")
+    (tmp_path / "clean" / "token_layers.parquet").unlink()
+    (tmp_path / "clean" / "answers.parquet.tmp").write_text("leftover")
+    rec = Recorder()
+    run(_cfg(tmp_path, "clean"), tiny_lm, RECORDS, lens=LogitLens(tiny_lm.model), generate_fn=rec, log=lambda s: None)
+    assert rec.calls == 0  # rebuilt from shards, nothing regenerated
+    _, layers = _outputs(tmp_path, "clean")
+    pd.testing.assert_frame_equal(layers, before_layers)
+    assert not (tmp_path / "clean" / "shards").exists() and not list((tmp_path / "clean").glob("*.tmp"))
+
+
+def test_run_directory_can_move(tmp_path, tiny_lm):
+    """output_dir is not part of the fingerprint, so a moved run (another Drive mount) resumes."""
+    import shutil
+
+    _interrupt(tmp_path / "a", tiny_lm, "m")
+    shutil.move(str(tmp_path / "a" / "m"), str(tmp_path / "b" / "m"))
+    rec = Recorder()
+    run(_cfg(tmp_path / "b", "m"), tiny_lm, RECORDS, lens=LogitLens(tiny_lm.model), generate_fn=rec, log=lambda s: None)
+    assert sum(len(b) for b in rec.batches) == N - 16
+
+
+@pytest.mark.parametrize("change", ["device", "lens", "checkpoint_every", "model_revision", "prompt_version"])
+def test_resume_refuses_other_environment_or_code(tmp_path, tiny_lm, change, monkeypatch):
+    import types
+
+    cfg = _interrupt(tmp_path, tiny_lm, "env")
+    lm, lens = tiny_lm, LogitLens(tiny_lm.model)
+    if change == "device":
+        lm = types.SimpleNamespace(**{**vars(tiny_lm), "device": "mps"})
+    elif change == "lens":
+        lens.name = "tuned"
+    elif change == "checkpoint_every":
+        cfg.checkpoint_every = 4
+    elif change == "model_revision":
+        lm = types.SimpleNamespace(**{**vars(tiny_lm), "revision": "other"})
+    else:
+        monkeypatch.setattr("ddk.runner.PROMPT_VERSION", "v999")
+    with pytest.raises(ResumeMismatch):
+        run(cfg, lm, RECORDS, lens=lens, log=lambda s: None)
+
+
+def test_manifest_lists_every_session(tmp_path, tiny_lm):
+    cfg = _interrupt(tmp_path, tiny_lm, "s")
+    run(cfg, tiny_lm, RECORDS, lens=LogitLens(tiny_lm.model), log=lambda s: None)
+    man = json.loads((tmp_path / "s" / "manifest.json").read_text())
+    assert len(man["sessions"]) == 2 and man["mixed_environment"] is False
+    for s in man["sessions"]:
+        assert {"started_utc", "device", "platform", "versions", "git_commit", "git_dirty"} <= set(s)
+    prog = json.loads((tmp_path / "s" / "progress.json").read_text())
+    assert [c["session"] for c in prog["chunks"]] == [0, 0, 1]
+    assert all(c["answer_rows"] > 0 and c["layer_rows"] > 0 for c in prog["chunks"])
+
+
+def test_bad_inputs_fail_before_writing(tmp_path, tiny_lm):
+    with pytest.raises(ValueError, match="no records"):
+        run(_cfg(tmp_path, "empty"), tiny_lm, [], lens=LogitLens(tiny_lm.model), log=lambda s: None)
+    with pytest.raises(ValueError, match="needs a lens"):
+        run(_cfg(tmp_path, "nolens"), tiny_lm, RECORDS, lens=None, log=lambda s: None)
+    assert not (tmp_path / "empty").exists() and not (tmp_path / "nolens").exists()
+
+
+def test_missing_samples_are_caught_at_the_join(tmp_path, tiny_lm):
+    def drop_one(lm, questions, decoding):
+        outs = generate_batch(lm, questions, decoding)
+        return [o[:1] for o in outs]  # one sample per question although two were asked for
+
+    cfg = _cfg(tmp_path, "ns", decoding=DecodingConfig(max_new_tokens=3, do_sample=True, num_samples=2))
+    with pytest.raises(RuntimeError, match="samples per question"):
+        run(cfg, tiny_lm, RECORDS, lens=LogitLens(tiny_lm.model), generate_fn=drop_one, log=lambda s: None)

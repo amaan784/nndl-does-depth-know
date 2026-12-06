@@ -61,7 +61,7 @@ Values: `lens, gen_token_id, final_top_token_id, top_token_id, p_top, p_final_to
 - Rows are written for every token in the answer span. Use `first_content_token_idx` or the span columns in `answers.parquet` to select positions.
 - `answers.parquet` gains `answer_token_start`, `answer_token_end` (exclusive), `first_content_token_idx` (nullable Int64), `mean_answer_logprob` and `trace_status` (ok, empty_answer or no_content_token). Empty answers have no `token_layers` rows.
 - `first_content_token_idx` is the token holding the first letter or digit of the first answer word that survives normalization. Whole-word articles and quotes are skipped ("The Beatles" gives " Beatles"), but an article-shaped word piece is not ("Annie" gives "An").
-- The cache refuses to write if the last-layer lens differs from the model logits by more than 0.1, or if the single forward pass gives any generated token a log prob more than 0.1 away from the one recorded at generation. The second check holds for greedy and sampled runs and fails on any position shift. The result is in `alignment_check.json`.
+- The cache refuses to write if the last-layer lens differs from the model logits by more than 0.1, if the single forward pass gives any generated token a log prob more than 1.0 away from the one recorded at generation, or if more than 1% of tokens are more than 0.1 away (pilot: max 0.043, none over 0.1). Any non-finite value fails. The check holds for greedy and sampled runs, and a position shift breaks it for nearly every token. The result is in `alignment_check.json`.
 
 **`manifest.json`**: model revision, tokenizer revision, precision, split, seed, cache schema version, lens checkpoint ID, git commit.
 
@@ -90,6 +90,13 @@ python scripts/run.py --config ... --no-cache                          # generat
 - Output: `<output_dir>/<run_id>/` with `answers.parquet`, `token_layers.parquet`, `manifest.json`, `alignment_check.json`, `run_config.yaml` and `progress.json`. Point `output_dir` at Drive on Colab.
 - Checkpoints every `checkpoint_every` questions (default 500). Each chunk is generated, graded and cached, its shards are written atomically, and only then is the chunk recorded in `progress.json`. Re-running the same command resumes. A chunk written but not recorded is redone, so it appears once.
 - Batches are cut within each chunk, so a resumed run feeds the model the same batches as a clean run. Sampled runs seed each batch from (seed, batch start).
-- A resume is refused if the config, model revision, lens or question list changed.
+- A resume is refused if the config (except `output_dir`), model revision, precision, device type, lens weights, prompt, grader or cache schema version, or question list changed. `output_dir` is excluded so a run directory can move, and `--output-dir` overrides it.
+- On resume every recorded chunk's shards are checked against the row counts in `progress.json`. A missing or truncated shard (for example Drive synced `progress.json` first) cuts progress back to the last good chunk. Writes are flushed to disk before the rename.
+- Every process that works on a run is a session in `progress.json` and the manifest (time, device, platform, git commit, library versions). `mixed_environment` flags a run whose sessions differ.
+- The final join checks the question order, one row per (question, sample), `num_samples` rows per question, and that `token_layers` has exactly the span tokens times layers.
 - `batch_size` (default 8) is part of the run config because fp16 outputs depend on batch composition.
 - Pilot timing on an M-series Mac (MPS): 200 questions in about 2 minutes per model, including the cache.
+
+### Colab
+
+`notebooks/colab.ipynb` clones a branch, installs `requirements-cuda.txt`, mounts Drive, runs the fast tests and a 10-question smoke run, trains both tuned lenses, then runs pilot, fit and val for both models with outputs on Drive. Every cell can be re-run after a disconnect. Library versions are pinned in `requirements.txt` to the ones the suite and the pilot used. Main runs should all come from one device type, since fp16 outputs depend on it.
