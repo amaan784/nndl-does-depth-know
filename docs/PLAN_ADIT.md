@@ -110,6 +110,27 @@ python scripts/run.py --config ... --no-cache                          # generat
 - `batch_size` (default 8) is part of the run config because fp16 outputs depend on batch composition.
 - Pilot timing on an M-series Mac (MPS): 200 questions in about 2 minutes per model, including the cache.
 
+## Handoff check
+
+`python scripts/check_handoff.py --root <outputs> [--recompute N]` checks every run under a directory, as the detector will read it. Run it from the repo root so `data/splits.csv` is found. It writes `handoff_check.json` into each run directory (also when a run cannot be read), fails unfinished runs, skips generation-only runs with a message, and exits 1 on any failure.
+
+| Check | What it verifies |
+|---|---|
+| schema | Documented columns present, rows present, keys unique, `first_content_token_idx` is Int64, one lens per file |
+| manifest | Provenance fields present and non-null, versions match the code, answers agree with the manifest on run, model, precision and split |
+| coverage | Questions equal the split in `data/splits.csv` in order (a prefix for `--limit` runs), the splits file hash matches, `n_questions` matches, each question has samples 0..num_samples-1 |
+| regrade | Every answer re-graded from `raw_output` and `aliases` reproduces all six grade fields, and the character span holds the extracted answer |
+| layers | Rows exist for exactly the answer-span tokens, each with layers 1..L once |
+| values | Every value finite, probabilities in [0, 1], entropies in [0, log V], no probability above `p_top` |
+| trace | Reader contract: trajectories rebuilt by key from shuffled rows equal the ordered ones |
+| tokens | `gen_token_id` matches `gen_token_ids`, `final_top_token_id` constant per token, last-layer top equals it |
+| first | First content token lies in the span and covers the character the cache treats as the answer start |
+| spans | Span columns recomputed from the stored tokens match (needs the tokenizer) |
+| recompute | `--recompute N` loads the model and lens and re-runs the cache for N sampled answers, comparing every value (probabilities within 0.02, entropies within 0.05, top token on 95% of rows) |
+| pair | A `_tuned` run has the same device, batch size, precision and decoding as its logit run, the same answers, attn and mlp entropies and last layer. Differences are named |
+
+The file checks cannot see a value stored under the wrong layer or token, because such a mislabelling is self-consistent. Only `recompute` can. On the pilot, reversing layers 1 to 27 of a Qwen tuned run passes every file check and fails `recompute` with probability differences up to 0.94.
+
 ### Colab
 
 `notebooks/colab.ipynb` clones a branch, installs `requirements-cuda.txt`, mounts Drive, runs the fast tests and a 10-question smoke run, trains both tuned lenses, then runs pilot, fit and val for both models with outputs on Drive. Every cell can be re-run after a disconnect. Library versions are pinned in `requirements.txt` to the ones the suite and the pilot used. Main runs should all come from one device type, since fp16 outputs depend on it.
