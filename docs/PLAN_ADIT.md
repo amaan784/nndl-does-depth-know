@@ -110,6 +110,22 @@ python scripts/run.py --config ... --no-cache                          # generat
 - `batch_size` (default 8) is part of the run config because fp16 outputs depend on batch composition.
 - Pilot timing on an M-series Mac (MPS): 200 questions in about 2 minutes per model, including the cache.
 
+## Handoff check
+
+`python scripts/check_handoff.py --root <outputs>` checks every finished run from its files alone, as the detector will read them. It loads only the tokenizer, and `--no-tokenizer` skips the span checks. It writes `handoff_check.json` into each run directory and exits 1 on any failure.
+
+| Check | What it verifies |
+|---|---|
+| schema | Documented columns present, keys unique, `first_content_token_idx` is Int64, one lens per file |
+| manifest | Provenance fields present, grader, prompt and cache schema versions match the code |
+| regrade | Every answer re-graded from `raw_output` and `aliases` reproduces all six stored grade fields |
+| layers | Rows exist for exactly the answer-span tokens, each with layers 1..L once |
+| trace | Every trajectory rebuilt from shuffled rows equals the one from ordered rows |
+| tokens | `gen_token_id` matches `gen_token_ids`, last-layer top equals `final_top_token_id` |
+| first | First content token lies in the span and holds the first letter of the first answer word |
+| spans | Span columns recomputed from the stored tokens match (needs the tokenizer) |
+| pair | A `_tuned` run has the same answers as its logit run, the same attn and mlp entropies, and the same last layer |
+
 ### Colab
 
 `notebooks/colab.ipynb` clones a branch, installs `requirements-cuda.txt`, mounts Drive, runs the fast tests and a 10-question smoke run, trains both tuned lenses, then runs pilot, fit and val for both models with outputs on Drive. Every cell can be re-run after a disconnect. Library versions are pinned in `requirements.txt` to the ones the suite and the pilot used. Main runs should all come from one device type, since fp16 outputs depend on it.
