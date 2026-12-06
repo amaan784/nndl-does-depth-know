@@ -110,6 +110,20 @@ python scripts/run.py --config ... --no-cache                          # generat
 - `batch_size` (default 8) is part of the run config because fp16 outputs depend on batch composition.
 - Pilot timing on an M-series Mac (MPS): 200 questions in about 2 minutes per model, including the cache.
 
+## Modes
+
+| Config | Decoding | Precision | Notes |
+|---|---|---|---|
+| `qwen_sample10_{pilot,fit,val}` | 10 samples, T=1.0, top_k off, top_p 1.0 | fp16 | `sample_idx` 0..9. Each batch is seeded from (seed, batch start), so a resume or a tuned-lens rerun reproduces every sample |
+| `qwen_int8_{pilot,fit,val}` | greedy | LLM.int8, threshold 6.0 | CUDA only |
+| `qwen_int4_{pilot,fit,val}` | greedy | NF4, fp16 compute, no double quantization | CUDA only |
+
+- Every bitsandbytes setting is explicit (`QUANT_SETTINGS` in `ddk/models.py`), recorded in the manifest as `quantization`, and part of the resume fingerprint. The manifest records the bitsandbytes version.
+- The output head and final norm stay fp16. Loading fails if the head is quantized, since every lens reads it.
+- The tuned lens was trained on fp16 activations. Applied to int8 or int4 runs it is an approximation, and the manifest records both precisions.
+- For sampled runs the alignment check compares log probs, not the top token, so it holds although sampled tokens are often far from the top prediction. Mac smoke run, 20 pilot questions x 10 samples: max log-prob diff 0.037, none over 0.1, handoff check with recompute passes for both lenses, tuned-lens rerun reproduces all 200 samples. Strict accuracy 0.14 against 0.265 greedy on the same questions.
+- Run the GPU test on Colab before the full runs: `python -m pytest -q -m gpu tests/test_modes_gpu.py`.
+
 ## Handoff check
 
 `python scripts/check_handoff.py --root <outputs> [--recompute N]` checks every run under a directory, as the detector will read it. Run it from the repo root so `data/splits.csv` is found. It writes `handoff_check.json` into each run directory (also when a run cannot be read), fails unfinished runs, skips generation-only runs with a message, and exits 1 on any failure.
