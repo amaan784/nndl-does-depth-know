@@ -34,6 +34,19 @@ from ddk.tuned_lens import (
 )
 
 
+def enable_tf32(device) -> bool:
+    """TF32 float32 matmuls on CUDA (A100, L4, newer). Several times faster for the float32 head.
+
+    Lens training only. Generation and caching run in fp16 and are unaffected. MPS and CPU ignore it.
+    """
+    import torch
+
+    if str(device).startswith("cuda"):
+        torch.backends.cuda.matmul.allow_tf32 = True
+        return True
+    return False
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True, help="run config naming the model and revision")
@@ -49,6 +62,7 @@ def main() -> None:
     cfg = TrainConfig(epochs=args.epochs, batch_size=args.batch_size,
                       positions_per_batch=args.positions_per_batch, lr=args.lr, seed=run_cfg.seed)
     lm = load_model(run_cfg.model, run_cfg.device)
+    tf32 = enable_tf32(lm.device)
     records = load_records("lens", run_cfg.data.splits_file)[: args.limit]
     train, held = split_holdout(records, cfg.holdout_frac, cfg.seed)
     if not train or not held:
@@ -70,6 +84,7 @@ def main() -> None:
 
     meta = train_meta(lm, [r["question_id"] for r in train], [r["question_id"] for r in held], cfg, kl_logit, kl_tuned)
     meta["splits_file_sha256"] = sha256_file(run_cfg.data.splits_file)
+    meta["tf32"] = tf32
     if not meta["passed"]:
         worse = [l for l, (a, b) in enumerate(zip(kl_logit[:-1], kl_tuned[:-1]), 1) if b >= a]
         raise SystemExit(f"tuned lens not better than logit lens at layers {worse}. Nothing saved")

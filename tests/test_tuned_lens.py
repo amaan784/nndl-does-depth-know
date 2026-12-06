@@ -223,3 +223,19 @@ def test_cache_with_tuned_lens_passes_alignment(tmp_path, tiny_lm):
     check = cache_run(run, tiny_lm, lens)
     assert check["passed"] and check["lens"] == "tuned"
     assert check["lens_vs_model_max_abs_logit_diff"] < 1e-4
+
+
+def test_tf32_only_on_cuda():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("train_lens", "scripts/train_lens.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    before = torch.backends.cuda.matmul.allow_tf32
+    try:
+        torch.backends.cuda.matmul.allow_tf32 = False
+        assert mod.enable_tf32("mps") is False and mod.enable_tf32("cpu") is False
+        assert torch.backends.cuda.matmul.allow_tf32 is False
+        assert mod.enable_tf32("cuda:0") is True and torch.backends.cuda.matmul.allow_tf32 is True
+    finally:
+        torch.backends.cuda.matmul.allow_tf32 = before
