@@ -129,6 +129,20 @@ python scripts/run.py --config ... --no-cache                          # generat
 - For sampled runs the alignment check compares log probs, not the top token, so it holds although sampled tokens are often far from the top prediction. Mac smoke run, 20 pilot questions x 10 samples: max log-prob diff 0.037, none over 0.1, handoff check with recompute passes for both lenses, tuned-lens rerun reproduces all 200 samples. Strict accuracy 0.14 against 0.265 greedy on the same questions.
 - Run the GPU test on Colab before the full runs: `DDK_LENS_DIR=<lens dir> python -m pytest -q -s -m gpu tests/test_modes_gpu.py`. It runs int8 and int4 on 64 pilot questions and prints their alignment statistics (the baseline for the int8 and int4 bounds), checks that 10-sample generation reproduces on CUDA and reports peak memory, and loads the tuned lens on int4.
 
+## Failure audit
+
+- `python scripts/audit.py sample --root <outputs> --out data/audit.csv` draws 25 exact-match failures per (model, split) from the fp16 greedy logit-lens fit and val runs (seed 20261205). Test data is never read. The notebook has a cell for it.
+- Each row gets a label and a one-line reason:
+
+| Label | Meaning |
+|---|---|
+| `clear_error` | The answer is wrong |
+| `paraphrase` | The answer is right but does not exactly match an alias (a missed alias, a fuller or shorter name, a spelling variant) |
+| `ambiguous` | The question or aliases allow more than one reading, or the answer cannot be judged |
+
+- `python scripts/audit.py summarize` validates the labels and writes `data/audit_summary.json`: label counts per model, the share of strict failures that are actually right, and the lenient rule's precision (credited failures that are paraphrases) and recall (paraphrases it credits) on the audit.
+- The summary records the sha256 of `ddk/grading.py`. A test fails if the grader changes after that, which keeps the lenient rule frozen before the test split is graded. Changing it means a new audit and a `GRADER_VERSION` bump.
+
 ## Handoff check
 
 `python scripts/check_handoff.py --root <outputs> [--recompute N]` checks every run under a directory, as the detector will read it. Run it from the repo root so `data/splits.csv` is found. It writes `handoff_check.json` into each run directory (also when a run cannot be read), fails unfinished runs, skips generation-only runs with a message, and exits 1 on any failure.
