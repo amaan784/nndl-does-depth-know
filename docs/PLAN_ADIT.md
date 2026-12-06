@@ -129,6 +129,24 @@ python scripts/run.py --config ... --no-cache                          # generat
 - For sampled runs the alignment check compares log probs, not the top token, so it holds although sampled tokens are often far from the top prediction. Mac smoke run, 20 pilot questions x 10 samples: max log-prob diff 0.037, none over 0.1, handoff check with recompute passes for both lenses, tuned-lens rerun reproduces all 200 samples. Strict accuracy 0.14 against 0.265 greedy on the same questions.
 - Run the GPU test on Colab before the full runs: `DDK_LENS_DIR=<lens dir> python -m pytest -q -s -m gpu tests/test_modes_gpu.py`. It runs int8 and int4 on 64 pilot questions and prints their alignment statistics (the baseline for the int8 and int4 bounds), checks that 10-sample generation reproduces on CUDA and reports peak memory, and loads the tuned lens on int4.
 
+## Failure audit
+
+- `python scripts/audit.py sample --root <outputs> --out data/audit.csv` draws 25 strict failures per (model, split) from the fp16 greedy logit-lens fit and val runs (seed 20261205). Test data is never read. It refuses runs graded by another grader version. Next to the CSV it writes `audit_sample.json`: the source runs, each stratum's answer and failure counts, and a hash of the sampled rows. The notebook has a cell for it.
+- Every strict failure is eligible, including empty answers. Aliases are stored as a JSON list. Rows whose question was also drawn for the other model are flagged (`same_question_other_model`) so they get consistent labels.
+- Each row gets a label and a one-line reason. Labels are read case and space insensitively:
+
+| Label | Meaning |
+|---|---|
+| `clear_error` | The answer is wrong |
+| `paraphrase` | The answer is right but does not exactly match an alias (a missed alias, a fuller or shorter name, a spelling variant) |
+| `ambiguous` | The question or aliases allow more than one reading, or the answer cannot be judged |
+
+- `python scripts/audit.py summarize` checks that the CSV still holds exactly the sampled rows, validates the labels and regrades every row with the current grader. It writes `data/audit_summary.json` with:
+  - label counts overall and per model
+  - the share of strict failures that are actually right, per model, raw and reweighted by each stratum's failure count (the strata are equal in size, not proportional)
+  - the lenient rule's recall (paraphrases it credits) and precision (credited rows that are paraphrases), each as k, n, rate and a 95% Wilson interval. Few failures are lenient-credited, so precision rests on a small n, and ambiguous rows count against it
+- Freeze: the summary stores a hash of what the grader does on the 100 rows (extracted answer, strict, lenient, match type). A test regrades and compares, so a change in grading behavior, in `ddk/grading.py` or the stop rule it uses, fails until a new audit is done and `GRADER_VERSION` is bumped. Comment edits pass.
+
 ## Handoff check
 
 `python scripts/check_handoff.py --root <outputs> [--recompute N]` checks every run under a directory, as the detector will read it. Run it from the repo root so `data/splits.csv` is found. It writes `handoff_check.json` into each run directory (also when a run cannot be read), fails unfinished runs, skips generation-only runs with a message, and exits 1 on any failure.
