@@ -61,7 +61,7 @@ Values: `lens, gen_token_id, final_top_token_id, top_token_id, p_top, p_final_to
 - Rows are written for every token in the answer span. Use `first_content_token_idx` or the span columns in `answers.parquet` to select positions.
 - `answers.parquet` gains `answer_token_start`, `answer_token_end` (exclusive), `first_content_token_idx` (nullable Int64), `mean_answer_logprob` and `trace_status` (ok, empty_answer or no_content_token). Empty answers have no `token_layers` rows.
 - `first_content_token_idx` is the token holding the first letter or digit of the first answer word that survives normalization. Whole-word articles and quotes are skipped ("The Beatles" gives " Beatles"), but an article-shaped word piece is not ("Annie" gives "An").
-- The cache refuses to write if the last-layer lens differs from the model logits by more than 0.1, if the single forward pass gives any generated token a log prob more than 1.0 away from the one recorded at generation, or if more than 1% of tokens are more than 0.1 away (pilot: max 0.043, none over 0.1). Any non-finite value fails. The check holds for greedy and sampled runs, and a position shift breaks it for nearly every token. The result is in `alignment_check.json`.
+- The cache refuses to write if the last-layer lens differs from the model logits by more than 0.1, if the single forward pass gives any generated token a log prob more than 1.0 away from the one recorded at generation, or if more than max(1% of tokens, 2 tokens) are more than 0.1 away (pilot: max 0.043, none over 0.1). The 2-token floor keeps one outlier from failing a short run. Any non-finite value fails. The check holds for greedy and sampled runs, and a position shift breaks it for nearly every token. The result is in `alignment_check.json`.
 
 **`manifest.json`**: model revision, tokenizer revision, precision, split, seed, cache schema version, lens checkpoint ID, git commit.
 
@@ -120,9 +120,14 @@ python scripts/run.py --config ... --no-cache                          # generat
 
 - Every bitsandbytes setting is explicit (`QUANT_SETTINGS` in `ddk/models.py`), recorded in the manifest as `quantization`, and part of the resume fingerprint. The manifest records the bitsandbytes version.
 - The output head and final norm stay fp16. Loading fails if the head is quantized, since every lens reads it.
-- The tuned lens was trained on fp16 activations. Applied to int8 or int4 runs it is an approximation, and the manifest records both precisions.
+- The tuned lens was trained on fp16 activations, so on int8 or int4 runs it is an approximation. The notebook runs quantized modes with the logit lens only. A tuned-lens cache of a quantized run records `lens_precision: fp16` and `lens_precision_matches_run: false`, and `scripts/run.py` warns.
+- The resume fingerprint adds `quantization` only for int8 and int4, so fp16 runs made before this change still resume. A test pins the fp16 fingerprint.
+- Each session records the GPU model (`accelerator`, for example Tesla T4) and the bitsandbytes version. `mixed_environment` compares device, GPU model, git commit and the torch, transformers and bitsandbytes versions, and a resume in a different environment prints a warning. A Colab disconnect can land on another GPU type, so check this flag on the 10-sample and quantized runs.
+- `token_logprobs` are log softmax of the raw logits. At T=1.0 with no top_k or top_p that is the sampling distribution, so they are valid sequence log likelihoods for sampled runs. At any other temperature they are not. A row stopped by end of turn has no log prob for that token, and a row stopped by a newline includes the newline token.
+- Each batch seed depends on (seed, batch start) only, so pilot, fit and val reuse the same seed sequence. Samples within a split are independent, but sampling noise is not independent across splits.
+- Cost: the 10-sample runs cache 10x the answers. On the Mac, 200 sampled answers take about 2 minutes, which extrapolates to about 8 hours for pilot, fit and val with both lenses.
 - For sampled runs the alignment check compares log probs, not the top token, so it holds although sampled tokens are often far from the top prediction. Mac smoke run, 20 pilot questions x 10 samples: max log-prob diff 0.037, none over 0.1, handoff check with recompute passes for both lenses, tuned-lens rerun reproduces all 200 samples. Strict accuracy 0.14 against 0.265 greedy on the same questions.
-- Run the GPU test on Colab before the full runs: `python -m pytest -q -m gpu tests/test_modes_gpu.py`.
+- Run the GPU test on Colab before the full runs: `DDK_LENS_DIR=<lens dir> python -m pytest -q -s -m gpu tests/test_modes_gpu.py`. It runs int8 and int4 on 64 pilot questions and prints their alignment statistics (the baseline for the int8 and int4 bounds), checks that 10-sample generation reproduces on CUDA and reports peak memory, and loads the tuned lens on int4.
 
 ## Handoff check
 

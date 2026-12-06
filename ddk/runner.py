@@ -73,7 +73,6 @@ def fingerprint(cfg: RunConfig, lm, lens, question_ids: list[str], do_cache: boo
         "config": config,
         "model_revision": lm.revision,
         "precision": lm.precision,
-        "quantization": getattr(lm, "quantization", None),
         "device_type": device_type(lm),
         "prompt_version": PROMPT_VERSION,
         "grader_version": GRADER_VERSION,
@@ -81,6 +80,9 @@ def fingerprint(cfg: RunConfig, lm, lens, question_ids: list[str], do_cache: boo
         "lens": None if not do_cache else {"name": lens.name, "meta": _lens_identity(lens)},
         "question_ids": hashlib.sha256("\n".join(question_ids).encode()).hexdigest(),
     }
+    # Added only when set, so fp16 runs made before quantized modes existed still resume
+    if getattr(lm, "quantization", None) is not None:
+        payload["quantization"] = lm.quantization
     return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
 
 
@@ -91,14 +93,32 @@ def _lens_identity(lens) -> dict | None:
     return {k: meta.get(k) for k in ("model_name", "model_revision", "translators_sha256")}
 
 
+def accelerator_name(device: str) -> str | None:
+    """The GPU model on CUDA (T4, L4, A100 give different fp16 and int8 numerics), else None."""
+    if not str(device).startswith("cuda"):
+        return None
+    import torch
+
+    return torch.cuda.get_device_name()
+
+
 def session_record(lm) -> dict:
+    device = str(lm.device) if hasattr(lm, "device") else str(lm.model.device)
     return {
         "started_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "device": str(lm.device) if hasattr(lm, "device") else str(lm.model.device),
+        "device": device,
+        "accelerator": accelerator_name(device),
         "platform": platform.platform(),
         "versions": library_versions(),
         **git_state(),
     }
+
+
+def environment_key(session: dict) -> tuple:
+    """What must be equal across sessions for a resumed run to equal a clean one."""
+    v = session.get("versions", {})
+    return (session.get("device"), session.get("accelerator"), session.get("git_commit"),
+            v.get("torch"), v.get("transformers"), v.get("bitsandbytes"))
 
 
 def batch_seed(seed: int, batch_start: int) -> int:
@@ -188,6 +208,10 @@ def run(cfg: RunConfig, lm, records: list[dict], lens=None, do_cache: bool = Tru
     else:
         prog = {"fingerprint": fp, "start": run_start(), "done": 0, "chunks": [], "sessions": []}
         save_config(cfg, out / "run_config.yaml")
+    if prog["sessions"] and environment_key(session) != environment_key(prog["sessions"][0]):
+        log(f"warning: resuming in a different environment than the run started in "
+            f"({environment_key(prog['sessions'][0])} then {environment_key(session)}). "
+            f"The manifest will record mixed_environment: true")
     prog["sessions"].append(session)
     sid = len(prog["sessions"]) - 1
     _atomic_text(json.dumps(prog, indent=2) + "\n", prog_path)
@@ -244,7 +268,7 @@ def _finalize(cfg, lm, lens, ids, prog, out, do_cache, info, log) -> dict:
     sessions = prog["sessions"]
     man["checkpoints"] = len(starts)
     man["sessions"] = sessions
-    man["mixed_environment"] = len({(s["device"], s["git_commit"], s["versions"]["torch"]) for s in sessions}) > 1
+    man["mixed_environment"] = len({environment_key(s) for s in sessions}) > 1
     _atomic_text(json.dumps(man, indent=2) + "\n", out / "manifest.json")
 
     prog.update(finalized=True, check=check)

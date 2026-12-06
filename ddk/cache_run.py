@@ -18,9 +18,12 @@ MAX_LOGIT_DIFF = 0.1  # last-layer lens vs model logits (fp16 resolution is abou
 # Single-pass log p(generated token) vs the log prob recorded at generation. fp16 batch effects
 # give rare outliers (pilot: max 0.043, 99th percentile 0.018), and int8 / large sampled batches
 # may give more. A misalignment shifts nearly every token. So: a soft bound that only a small
-# fraction of tokens may exceed, and a hard bound no token may exceed.
+# fraction of tokens may exceed, and a hard bound no token may exceed. A small floor on the
+# allowed count keeps a single outlier from failing a short run (16 questions are about 60
+# tokens, where 1% allows none). A shift still pushes nearly every token over.
 GEN_DIFF_SOFT = 0.1
 GEN_DIFF_MAX_FRACTION_OVER_SOFT = 0.01
+GEN_DIFF_MIN_ALLOWED_OVER_SOFT = 2
 GEN_DIFF_HARD = 1.0
 
 
@@ -95,13 +98,13 @@ def merge_stats(parts: list[dict]) -> dict:
 
 def alignment_check(stats: dict, answers: pd.DataFrame, lens_name: str, max_logit_diff: float = MAX_LOGIT_DIFF,
                     soft: float = GEN_DIFF_SOFT, max_fraction: float = GEN_DIFF_MAX_FRACTION_OVER_SOFT,
-                    hard: float = GEN_DIFF_HARD) -> dict:
+                    hard: float = GEN_DIFF_HARD, min_allowed: int = GEN_DIFF_MIN_ALLOWED_OVER_SOFT) -> dict:
     """Two bounds, valid for greedy and sampled runs alike.
 
     1. The last-layer lens reproduces the model's output logits.
     2. At cached positions, the single forward pass gives the generated token the log prob
-       recorded during generation: no token more than `hard` away and at most `max_fraction`
-       of tokens more than `soft` away. Reading the wrong position breaks this for nearly
+       recorded during generation: no token more than `hard` away and at most
+       max(`max_fraction` of tokens, `min_allowed` tokens) more than `soft` away. Reading the wrong position breaks this for nearly
        every token.
     Any non-finite statistic fails the check.
     max_top_minus_gen_logprob is reported for greedy runs (0 except at fp16 near-ties) but
@@ -116,18 +119,28 @@ def alignment_check(stats: dict, answers: pd.DataFrame, lens_name: str, max_logi
         "gen_diff_over_soft": stats["gen_diff_over_soft"],
         "max_top_minus_gen_logprob": stats["max_top_minus_gen_logprob"],
         "bounds": {"max_logit_diff": max_logit_diff, "gen_diff_soft": soft,
-                   "gen_diff_max_fraction_over_soft": max_fraction, "gen_diff_hard": hard},
+                   "gen_diff_max_fraction_over_soft": max_fraction, "gen_diff_min_allowed_over_soft": min_allowed,
+                   "gen_diff_hard": hard},
         "trace_status": {k: int(v) for k, v in answers["trace_status"].value_counts().items()},
     }
     finite = all(math.isfinite(stats[k]) for k in ("max_abs_logit_diff", "max_gen_logprob_diff", "max_top_minus_gen_logprob"))
-    over = stats["gen_diff_over_soft"] / max(1, stats["total"])
+    allowed = max(max_fraction * stats["total"], min_allowed)
     check["passed"] = bool(
         finite
         and stats["max_abs_logit_diff"] <= max_logit_diff
         and stats["max_gen_logprob_diff"] <= hard
-        and over <= max_fraction
+        and stats["gen_diff_over_soft"] <= allowed
     )
     return check
+
+
+def lens_precision_fields(lm, lens) -> dict:
+    """A tuned lens is trained at one precision. Applied to another (an fp16 lens on an int8 or
+    int4 run) it is an approximation, which the manifest states outright."""
+    trained = (getattr(lens, "meta", None) or {}).get("model_precision")
+    if trained is None:  # logit lens: no training
+        return {"lens_precision": None, "lens_precision_matches_run": True}
+    return {"lens_precision": trained, "lens_precision_matches_run": trained == lm.precision}
 
 
 def cache_manifest_fields(lm, lens, n_layer_rows: int) -> dict:
@@ -135,6 +148,7 @@ def cache_manifest_fields(lm, lens, n_layer_rows: int) -> dict:
     return {
         "lens": lens.name,
         "lens_meta": getattr(lens, "meta", None),
+        **lens_precision_fields(lm, lens),
         "token_layers_rows": n_layer_rows,
         "cache_device": str(lm.model.device),
         "cache_finished_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),

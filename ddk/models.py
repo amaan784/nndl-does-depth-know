@@ -76,7 +76,10 @@ def quantization_config(precision: str):
 
 
 def check_head_unquantized(model) -> None:
-    """The lens reads the output head and final norm, so both must stay full precision."""
+    """Every lens reads the output head, so it must stay an unquantized Linear.
+
+    bitsandbytes subclasses nn.Linear (Linear8bitLt, Linear4bit), hence the exact type check.
+    The final RMSNorm is never quantized by bitsandbytes, so it is not checked."""
     import torch
 
     head = model.get_output_embeddings()
