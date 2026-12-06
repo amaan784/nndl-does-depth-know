@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -17,6 +17,14 @@ from ddk.run import git_state
 FROZEN_SCHEMA_VERSION = 1
 POSITIVE_CLASS = "wrong answer"
 MATCHED_FIELDS = ("model_name", "model_revision", "lens", "num_layers")
+METRIC_SETTINGS = {
+    "auroc": "wrong answer outranks correct answer, ties count half, one class gives nan",
+    "risk_coverage": "accept the lowest risk first, tied scores together",
+    "bootstrap_replicates": 1000,
+    "bootstrap_confidence": 0.95,
+    "bootstrap_unit": "question id, every method on the same draws",
+    "reference": "confidence",
+}
 
 
 @dataclass
@@ -37,23 +45,28 @@ class FrozenDetector:
     val_run: str
     positive_class: str = POSITIVE_CLASS
     selection_rule: dict | None = None
+    prespecified: dict = field(default_factory=dict)
+    metrics: dict = field(default_factory=lambda: dict(METRIC_SETTINGS))
     frozen_schema_version: int = FROZEN_SCHEMA_VERSION
     created_utc: str = ""
     git_commit: str | None = None
 
 
-def _source_field(meta: dict, field: str):
-    if field == "num_layers":
+def _source_field(meta: dict, name: str):
+    if name == "num_layers":
         return meta["num_layers"]
-    return meta["source"][field]
+    return meta["source"][name]
 
 
 def freeze(detector: LogisticDetector, selected: pd.Series, comparison: pd.DataFrame, fit_meta: dict,
-           val_meta: dict, label: str, seed: int) -> FrozenDetector:
-    """record the winner with its validation table, refusing fit and val from different models"""
-    for field in MATCHED_FIELDS:
-        if _source_field(fit_meta, field) != _source_field(val_meta, field):
-            raise ValueError(f"fit and val features differ in {field}, one detector belongs to one model")
+           val_meta: dict, label: str, seed: int, prespecified: dict | None = None) -> FrozenDetector:
+    """record the winner with its validation table, refusing fit and val from different models
+
+    prespecified holds the other detectors of the selected variant, reported on held-out too
+    """
+    for name in MATCHED_FIELDS:
+        if _source_field(fit_meta, name) != _source_field(val_meta, name):
+            raise ValueError(f"fit and val features differ in {name}, one detector belongs to one model")
     return FrozenDetector(
         model_name=fit_meta["source"]["model_name"],
         model_revision=fit_meta["source"]["model_revision"],
@@ -68,6 +81,7 @@ def freeze(detector: LogisticDetector, selected: pd.Series, comparison: pd.DataF
         fit_run=fit_meta["source"]["run_id"],
         val_run=val_meta["source"]["run_id"],
         selection_rule=dict(SELECTION_RULE),
+        prespecified=dict(prespecified or {}),
         created_utc=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         git_commit=git_state()["git_commit"],
     )
@@ -83,16 +97,25 @@ def load_frozen(path: str | Path) -> FrozenDetector:
         raise ValueError(f"{path} has frozen schema {data.get('frozen_schema_version')}, "
                          f"expected {FROZEN_SCHEMA_VERSION}")
     data["detector"] = LogisticDetector(**data["detector"])
+    prespecified = {}
+    for name, saved in (data.get("prespecified") or {}).items():
+        prespecified[name] = LogisticDetector(**saved)
+    data["prespecified"] = prespecified
     return FrozenDetector(**data)
+
+
+def check_features_match(frozen: FrozenDetector, features_meta: dict) -> None:
+    """features must come from the model, lens and layer count the detector was frozen for"""
+    for name in MATCHED_FIELDS:
+        found = _source_field(features_meta, name)
+        expected = getattr(frozen, name)
+        if found != expected:
+            raise ValueError(f"features have {name} {found!r} but the detector was frozen for {expected!r}")
 
 
 def score_records(frozen: FrozenDetector, table: pd.DataFrame, features_meta: dict) -> pd.DataFrame:
     """error risk for the frozen variant's records, nan with the status kept when not ok"""
-    for field in MATCHED_FIELDS:
-        found = _source_field(features_meta, field)
-        expected = getattr(frozen, field)
-        if found != expected:
-            raise ValueError(f"features have {field} {found!r} but the detector was frozen for {expected!r}")
+    check_features_match(frozen, features_meta)
     rows = table[table["variant"] == frozen.variant].reset_index(drop=True)
     if rows.empty:
         raise ValueError(f"no records for the frozen variant {frozen.variant!r}")

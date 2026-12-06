@@ -17,12 +17,14 @@ ddk/
   scorer.py        # frozen_config.yaml, scoring new records
   pilot.py         # pilot gate: row counts, d histogram, first auroc table, cases to inspect
   semantic_entropy.py  # fixed test subset, meaning clusters, semantic entropy per question
+  selection.py     # saved features -> feature_spec.yaml, validation_results.csv, frozen_config.yaml
 scripts/
   build_features.py
   score.py
   pilot_report.py
   pick_semantic_subset.py
   semantic_entropy.py
+  select_detector.py
 ```
 
 ## Feature definitions
@@ -135,6 +137,13 @@ The plan's scorer example (risks 0.10, 0.20, 0.80 for correct, wrong, correct) g
 ## Freeze and score
 
 `ddk/scorer.py` writes `frozen_config.yaml` with the model and lens it belongs to, the variant, the ordered columns, scaling, coefficients, label column, positive class, selection rule, seed and the full validation table. Freezing refuses fit and val features from different models or lenses.
+
+```bash
+python scripts/select_detector.py --fit-dir <fit_features> --val-dir <val_features> --out-dir <frozen_dir> --seed 0
+```
+
+This writes `feature_spec.yaml` before the comparison runs, then `validation_results.csv` and `frozen_config.yaml`.
+The frozen file also keeps every other detector fitted for the selected variant under `prespecified`, so the held-out table reports them without refitting, and the metric settings: 1000 bootstrap replicates, 95% percentile intervals, final confidence as the reference.
 
 ```bash
 python scripts/score.py --frozen frozen_config.yaml --features-dir <run_dir> --out heldout_scores.parquet
