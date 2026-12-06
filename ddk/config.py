@@ -45,7 +45,8 @@ class RunConfig:
     seed: int = 0
     device: str = "auto"  # auto | cuda | mps | cpu
     output_dir: str = "outputs"
-    checkpoint_every: int = 500
+    batch_size: int = 8  # fixed per run: fp16 outputs depend on batch composition
+    checkpoint_every: int = 500  # questions per checkpoint. Batches are cut within each chunk
     cache_schema_version: int = CACHE_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
@@ -55,6 +56,8 @@ class RunConfig:
             raise ValueError(f"unknown split {self.data.split!r}")
         if self.decoding.num_samples > 1 and not self.decoding.do_sample:
             raise ValueError("num_samples > 1 requires do_sample: true")
+        if self.batch_size < 1 or self.checkpoint_every < 1:
+            raise ValueError("batch_size and checkpoint_every must be positive")
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

@@ -11,7 +11,7 @@ pip install -r requirements.txt -e .
 pytest
 ```
 
-**Colab (CUDA, required for 8-bit / 4-bit):**
+**Colab (CUDA, required for 8-bit / 4-bit):** open `notebooks/colab.ipynb` in Colab (File > Open notebook > GitHub), or set up by hand:
 ```python
 !git clone https://github.com/amaan784/nndl-does-depth-know.git
 %cd nndl-does-depth-know
@@ -21,6 +21,11 @@ drive.mount('/content/drive')
 ```
 
 Runs are configured by YAML files in `configs/`. `device: auto` selects cuda, then mps, then cpu.
+
+```bash
+python scripts/make_splits.py --seed 20261205   # already committed as data/splits.csv
+python scripts/run.py --config configs/qwen_fp16_pilot.yaml   # resumable, see docs/PLAN_ADIT.md
+```
 
 ## Plans
 
