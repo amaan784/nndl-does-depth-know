@@ -16,10 +16,13 @@ ddk/
   detector.py      # l2 logistic regression, split guard, validation selection
   scorer.py        # frozen_config.yaml, scoring new records
   pilot.py         # pilot gate: row counts, d histogram, first auroc table, cases to inspect
+  semantic_entropy.py  # fixed test subset, meaning clusters, semantic entropy per question
 scripts/
   build_features.py
   score.py
   pilot_report.py
+  pick_semantic_subset.py
+  semantic_entropy.py
 ```
 
 ## Feature definitions
@@ -94,6 +97,22 @@ The report writes:
 - `pilot_cases.csv`: the most confident wrong answers and the latest-settling correct answers, with the question and extracted answer, to inspect with Adit.
 
 About half the pilot questions are fit and half are val, so the AUROC table is a sanity check and selects nothing. A weak pilot result is still a valid result.
+
+## Semantic entropy
+
+Plan item 5, the expensive baseline, on 500 Qwen test questions.
+
+- `data/semantic_subset.csv` fixes the 500 question IDs. `scripts/pick_semantic_subset.py` drew them once from the test split with seed 0, from split labels alone, before any detector was frozen. Redrawing needs `--force`.
+- Adit's sampling mode (10 answers per question at temperature 1.0) runs on those IDs. The runner cannot take an ID list yet, so that option is still needed.
+- Answers are clustered greedily: an answer joins the first cluster whose first member shares its meaning. Two answers share a meaning when their normalized text is equal, or when each entails the other with the question in front of each answer, judged by `microsoft/deberta-large-mnli` as in Kuhn et al. (2023). Empty answers form their own meaning.
+- For cluster shares p, semantic entropy is minus the sum of p log p with the natural log. Ten answers in one cluster give 0, and ten different meanings give log 10.
+
+```bash
+python scripts/semantic_entropy.py --run-dir <sampled_run> --out-dir <dir>
+```
+
+The command refuses a run that was not sampled at temperature 1.0 with 10 answers per question, a run on another split, and any subset question without all 10 samples.
+`semantic_entropy_meta.json` records the run, the subset file hash and seed, the NLI model with the hub commit actually loaded, and the meaning rule.
 
 ## Metrics
 

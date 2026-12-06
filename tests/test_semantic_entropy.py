@@ -1,5 +1,6 @@
 """meaning clusters and their entropy, with a fake entailment model that needs no download"""
 
+import json
 import math
 import runpy
 import sys
@@ -9,12 +10,15 @@ import pandas as pd
 import pytest
 
 from ddk.semantic_entropy import (
+    MEANING_RULE,
     SUBSET_SEED,
+    NliEntailment,
     cluster_answers,
     cluster_entropy,
     max_entropy,
     pick_subset,
     same_meaning,
+    write_semantic_entropy,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -137,3 +141,87 @@ def test_script_refuses_to_redraw_without_force(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", argv)
     with pytest.raises(SystemExit, match="already exists"):
         runpy.run_path(str(ROOT / "scripts" / "pick_semantic_subset.py"), run_name="__main__")
+
+
+def sampled_run(path, answers_by_question, **decoding_changes):
+    """a sampled run directory holding only what semantic entropy reads"""
+    rows = []
+    for question_id, texts in answers_by_question.items():
+        for sample_idx, text in enumerate(texts):
+            rows.append({"run_id": "sampled", "question_id": question_id, "sample_idx": sample_idx,
+                         "question": QUESTION, "extracted_answer": text})
+    path.mkdir()
+    pd.DataFrame(rows).to_parquet(path / "answers.parquet", index=False)
+    decoding = {"max_new_tokens": 32, "do_sample": True, "temperature": 1.0, "num_samples": 10}
+    decoding.update(decoding_changes)
+    manifest = {"run_id": "sampled", "model_name": "tiny", "model_revision": "0" * 40, "split": "test",
+                "decoding": decoding}
+    (path / "manifest.json").write_text(json.dumps(manifest))
+    return path
+
+
+def write_subset(path, ids):
+    pd.DataFrame({"question_id": ids, "split": "test", "subset_seed": 0}).to_csv(path, index=False)
+    return path
+
+
+def test_run_entropy_per_question(tmp_path):
+    answers = {
+        "q1": ["Paris"] * 10,
+        "q2": ["Paris"] * 5 + ["Lyon"] * 5,
+        "q3": ["France"] * 4,
+    }
+    answers["q3"] = answers["q3"] + ["Paris, France"] * 6
+    run = sampled_run(tmp_path / "run", answers)
+    subset = write_subset(tmp_path / "subset.csv", ["q1", "q2"])
+    meta = write_semantic_entropy(run, subset, tmp_path / "out", fake_entails)
+    table = pd.read_parquet(tmp_path / "out" / "semantic_entropy.parquet")
+    # q3 is outside the subset, so it is left out and counted
+    assert table["question_id"].tolist() == ["q1", "q2"]
+    assert table["semantic_entropy"].tolist() == pytest.approx([0.0, math.log(2)])
+    assert table["n_clusters"].tolist() == [1, 2]
+    assert meta["questions"] == 2 and meta["ignored_questions"] == 1
+    assert meta["meaning_rule"] == MEANING_RULE
+
+
+def test_missing_subset_question_is_refused(tmp_path):
+    run = sampled_run(tmp_path / "run", {"q1": ["Paris"] * 10})
+    subset = write_subset(tmp_path / "subset.csv", ["q1", "q9"])
+    with pytest.raises(ValueError, match="1 subset questions have no samples, first q9"):
+        write_semantic_entropy(run, subset, tmp_path / "out", fake_entails)
+
+
+def test_wrong_sample_count_is_refused(tmp_path):
+    run = sampled_run(tmp_path / "run", {"q1": ["Paris"] * 9})
+    subset = write_subset(tmp_path / "subset.csv", ["q1"])
+    with pytest.raises(ValueError, match="expected 0..9"):
+        write_semantic_entropy(run, subset, tmp_path / "out", fake_entails)
+
+
+@pytest.mark.parametrize(
+    "changes,message",
+    [({"do_sample": False}, "greedily"), ({"temperature": 0.7}, "temperature"), ({"num_samples": 5}, "samples")],
+)
+def test_run_outside_the_sampling_mode_is_refused(tmp_path, changes, message):
+    run = sampled_run(tmp_path / "run", {"q1": ["Paris"] * 10}, **changes)
+    subset = write_subset(tmp_path / "subset.csv", ["q1"])
+    with pytest.raises(ValueError, match=message):
+        write_semantic_entropy(run, subset, tmp_path / "out", fake_entails)
+
+
+def test_run_on_another_split_is_refused(tmp_path):
+    run = sampled_run(tmp_path / "run", {"q1": ["Paris"] * 10})
+    manifest = json.loads((run / "manifest.json").read_text())
+    manifest["split"] = "val"
+    (run / "manifest.json").write_text(json.dumps(manifest))
+    subset = write_subset(tmp_path / "subset.csv", ["q1"])
+    with pytest.raises(ValueError, match="drawn from test"):
+        write_semantic_entropy(run, subset, tmp_path / "out", fake_entails)
+
+
+@pytest.mark.slow
+def test_real_nli_model_needs_both_directions():
+    entails = NliEntailment(device="cpu")
+    assert same_meaning(QUESTION, "Paris", "It is Paris", entails)
+    assert not same_meaning(QUESTION, "Paris", "Lyon", entails)
+    assert entails.revision
