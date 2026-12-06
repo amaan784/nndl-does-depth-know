@@ -51,7 +51,9 @@ For a single-token answer the three records are identical. Validation picks the 
 
 A record that cannot be built keeps its row with a `status` and NaN features, so no question disappears silently.
 Statuses: `ok`, `empty_answer`, `no_content_token` (first_content only), `missing_token_rows`, `missing_layers`, `duplicate_layers`, `non_finite`, `final_top_mismatch`.
-`features_meta.json` stores the counts per variant and status, plus the source run, model revision, lens and cache schema version.
+`features_meta.json` stores the counts per variant and status, plus the source run, model and tokenizer revision, precision, seed, lens, cache schema version, dataset revision, splits file hash and, for a tuned lens, the checkpoint's sha256. Fields the manifest leaves empty are listed under `missing_source_fields`.
+The build refuses rows whose run ID or lens differs from the manifest.
+`mean_logprob` is filled for every non-empty answer, so the log prob baseline is scored only on records with status `ok`, the same answers as every other feature set.
 
 ## Running
 
@@ -62,7 +64,8 @@ python scripts/build_features.py --run-dir <run_dir> --out-dir X  # or somewhere
 
 The mean answer-token log prob is recomputed from `token_logprobs` over the answer span and checked against `mean_answer_logprob` in the cache. A mismatch stops the build.
 
-A pilot run labels every row `pilot`. The build looks up each question's real split (fit or val) from the pilot flags in `data/splits.csv` and records `split_source` in `features_meta.json`, so pilot records can go straight into fitting and validation.
+A pilot run labels every row `pilot`. The build looks up each question's real split (fit or val) from the pilot flags in `data/splits.csv`, after checking the file's hash against the run's, and records `split_source` in `features_meta.json`.
+Pilot records feed the pilot gate. They are not mixed with the full fit and val runs, which already hold the same questions.
 
 ## Metrics
 
