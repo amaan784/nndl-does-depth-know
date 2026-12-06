@@ -40,7 +40,8 @@ def _setup(config, tmp_path, n, suffix=""):
 
 def _report(check, label):
     print(f"\n{label}: {check['answer_tokens']} tokens, max gen log-prob diff {check['max_gen_logprob_diff']:.4f}, "
-          f"{check['gen_diff_over_soft']} over 0.1, lens vs model {check['lens_vs_model_max_abs_logit_diff']:.4f}")
+          f"{check['gen_diff_over_soft']} over 0.1, lens vs model {check['lens_vs_model_max_abs_logit_diff']:.4f}, "
+          f"top token = generated {check['model_top_equals_generated']}/{check['answer_tokens']}, profile {check.get('profile')}")
 
 
 @pytest.mark.parametrize("prec", ["int8", "int4"])

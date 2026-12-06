@@ -224,7 +224,7 @@ def run(cfg: RunConfig, lm, records: list[dict], lens=None, do_cache: bool = Tru
             raise RuntimeError(f"chunk at {start} produced questions out of order")
         entry = {"start": start, "n": len(chunk), "answer_rows": len(answers), "session": sid}
         if stats is not None:
-            check = alignment_check(stats, answers, lens.name)
+            check = alignment_check(stats, answers, lens.name, getattr(lm, "precision", "fp16"))
             if not check["passed"]:
                 raise AlignmentError(f"chunk at {start} out of alignment bounds: {check}")
             _atomic_parquet(layers, _shard(out, "layers", start))
@@ -259,7 +259,7 @@ def _finalize(cfg, lm, lens, ids, prog, out, do_cache, info, log) -> dict:
         keys = set(map(tuple, layers[["question_id", "sample_idx"]].drop_duplicates().to_numpy().tolist()))
         if not keys <= set(map(tuple, answers[["question_id", "sample_idx"]].to_numpy().tolist())):
             raise RuntimeError("token_layers has rows for answers that do not exist")
-        check = alignment_check(merge_stats([c["stats"] for c in prog["chunks"]]), answers, lens.name)
+        check = alignment_check(merge_stats([c["stats"] for c in prog["chunks"]]), answers, lens.name, getattr(lm, "precision", "fp16"))
         _atomic_parquet(layers, out / "token_layers.parquet")
         _atomic_text(json.dumps(check, indent=2) + "\n", out / "alignment_check.json")
         man.update(cache_manifest_fields(lm, lens, len(layers)))

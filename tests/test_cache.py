@@ -352,3 +352,24 @@ def test_off_by_one_position_fails_alignment(tmp_path, tiny_lm, monkeypatch, shi
     check = json.loads((run / "alignment_check.json").read_text())
     assert check["lens_vs_model_max_abs_logit_diff"] <= 0.1  # the lens check alone cannot see a shift
     assert check["gen_diff_over_soft"] / check["answer_tokens"] > 0.01
+
+
+@pytest.mark.parametrize("shift", [-1, 1, 0])
+def test_int8_profile_still_catches_a_position_shift(tmp_path, tiny_lm, monkeypatch, shift):
+    """The int8 bound is looser than fp16's, but a real off-by-one must still fail it, and the
+    correct read must pass."""
+    import ddk.cache as cache
+    from ddk.cache_run import AlignmentError, cache_run
+
+    run = _write_run(tmp_path, tiny_lm)
+    real = cache.capture
+    monkeypatch.setattr(tiny_lm, "precision", "int8")
+    monkeypatch.setattr(cache, "capture", lambda model, ids, pos: real(model, ids, [min(max(p + shift, 0), ids.shape[1] - 1) for p in pos]))
+    if shift:
+        with pytest.raises(AlignmentError):
+            cache_run(run, tiny_lm, LogitLens(tiny_lm.model))
+    else:
+        cache_run(run, tiny_lm, LogitLens(tiny_lm.model))
+    check = json.loads((run / "alignment_check.json").read_text())
+    assert check["profile"] == "int8_approximate"
+    assert (check["top_agreement"] < 0.5) == bool(shift)  # a shift drops agreement to about 0

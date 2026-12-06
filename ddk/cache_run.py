@@ -26,6 +26,16 @@ GEN_DIFF_MAX_FRACTION_OVER_SOFT = 0.01
 GEN_DIFF_MIN_ALLOWED_OVER_SOFT = 2
 GEN_DIFF_HARD = 1.0
 
+# LLM.int8 picks fp16 outlier columns from all rows of each matmul input, so a token's result
+# depends on the tokens computed with it. Generation (one new token per step) and the cache's
+# single forward pass then differ well beyond fp16 noise. Colab T4, 64 pilot questions:
+# max gen diff 1.01, 59 of 191 tokens over 0.1, cache top token = generated token for 173.
+# For int8 the bound therefore tests what the check exists for, reading the right positions:
+# a shift makes the top token match the generated one almost never and moves nearly every
+# token past 0.1. The cache is an approximation of the generation pass, recorded as such.
+INT8_MIN_TOP_AGREEMENT = 0.7
+INT8_MAX_FRACTION_OVER_SOFT = 0.6
+
 
 class AlignmentError(RuntimeError):
     pass
@@ -96,7 +106,8 @@ def merge_stats(parts: list[dict]) -> dict:
     }
 
 
-def alignment_check(stats: dict, answers: pd.DataFrame, lens_name: str, max_logit_diff: float = MAX_LOGIT_DIFF,
+def alignment_check(stats: dict, answers: pd.DataFrame, lens_name: str, precision: str = "fp16",
+                    max_logit_diff: float = MAX_LOGIT_DIFF,
                     soft: float = GEN_DIFF_SOFT, max_fraction: float = GEN_DIFF_MAX_FRACTION_OVER_SOFT,
                     hard: float = GEN_DIFF_HARD, min_allowed: int = GEN_DIFF_MIN_ALLOWED_OVER_SOFT) -> dict:
     """Two bounds, valid for greedy and sampled runs alike.
@@ -107,6 +118,10 @@ def alignment_check(stats: dict, answers: pd.DataFrame, lens_name: str, max_logi
        max(`max_fraction` of tokens, `min_allowed` tokens) more than `soft` away. Reading the wrong position breaks this for nearly
        every token.
     Any non-finite statistic fails the check.
+    int8 (profile "int8_approximate"): bound 2 is replaced by a position test. At least
+    INT8_MIN_TOP_AGREEMENT of tokens have the cache's top token equal to the generated one
+    (int8 runs are greedy), and at most INT8_MAX_FRACTION_OVER_SOFT are more than `soft` away.
+    The hard bound is reported, not enforced. See the note at INT8_MIN_TOP_AGREEMENT.
     max_top_minus_gen_logprob is reported for greedy runs (0 except at fp16 near-ties) but
     not bounded, because sampled tokens are not argmax.
     """
@@ -123,6 +138,21 @@ def alignment_check(stats: dict, answers: pd.DataFrame, lens_name: str, max_logi
                    "gen_diff_hard": hard},
         "trace_status": {k: int(v) for k, v in answers["trace_status"].value_counts().items()},
     }
+    if precision == "int8":
+        agreement = stats["agree"] / stats["total"] if stats["total"] else float("nan")
+        check["profile"] = "int8_approximate"
+        check["top_agreement"] = round(agreement, 4) if math.isfinite(agreement) else None
+        check["bounds"] = {"max_logit_diff": max_logit_diff, "gen_diff_soft": soft,
+                           "min_top_agreement": INT8_MIN_TOP_AGREEMENT,
+                           "max_fraction_over_soft": INT8_MAX_FRACTION_OVER_SOFT}
+        check["passed"] = bool(
+            math.isfinite(stats["max_abs_logit_diff"]) and math.isfinite(stats["max_gen_logprob_diff"])
+            and stats["max_abs_logit_diff"] <= max_logit_diff
+            and agreement >= INT8_MIN_TOP_AGREEMENT
+            and stats["gen_diff_over_soft"] <= INT8_MAX_FRACTION_OVER_SOFT * stats["total"]
+        )
+        return check
+    check["profile"] = "exact"
     finite = all(math.isfinite(stats[k]) for k in ("max_abs_logit_diff", "max_gen_logprob_diff", "max_top_minus_gen_logprob"))
     allowed = max(max_fraction * stats["total"], min_allowed)
     check["passed"] = bool(
@@ -167,7 +197,7 @@ def cache_run(run_dir: str | Path, lm, lens, progress=lambda it: it) -> dict:
     if answers.empty:
         raise ValueError(f"{run / 'answers.parquet'} has no rows")
     answers, layers, stats = cache_frame(answers, lm, lens, progress)
-    check = alignment_check(stats, answers, lens.name)
+    check = alignment_check(stats, answers, lens.name, getattr(lm, "precision", "fp16"))
     _atomic_text(json.dumps(check, indent=2) + "\n", run / "alignment_check.json")
     if not check["passed"]:
         raise AlignmentError(f"alignment out of bounds, nothing written: {check}")
