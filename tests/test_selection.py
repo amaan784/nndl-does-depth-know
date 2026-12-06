@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 import yaml
 
+from ddk.feature_run import FEATURE_SCHEMA_VERSION
 from ddk.features import VARIANTS
 from ddk.scorer import load_frozen, score_records
 from ddk.selection import feature_spec, load_features, select_and_freeze
@@ -23,7 +24,7 @@ def write_features(folder, split, seed, count=120, **source_changes):
     synthetic_table(split, count, seed=seed, variants=VARIANTS).to_parquet(folder / "features.parquet", index=False)
     source = {"run_id": f"{split}-run", "model_name": "tiny", "model_revision": "0" * 40, "lens": "tuned"}
     source.update(source_changes)
-    meta = {"feature_schema_version": 1, "num_layers": 3, "source": source}
+    meta = {"feature_schema_version": FEATURE_SCHEMA_VERSION, "num_layers": 3, "source": source}
     (folder / "features_meta.json").write_text(json.dumps(meta))
     return folder
 

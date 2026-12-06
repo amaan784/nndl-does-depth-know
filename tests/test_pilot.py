@@ -8,7 +8,14 @@ import pytest
 
 from ddk.features import VARIANTS
 from ddk.metrics import auroc
-from ddk.pilot import d_histogram, pilot_auroc_table, plot_d_histogram, row_counts, surprising_cases, write_pilot_report
+from ddk.pilot import (
+    d_histogram,
+    pilot_auroc_table,
+    plot_d_histogram,
+    row_counts,
+    surprising_cases,
+    write_pilot_report,
+)
 from table_fixtures import synthetic_table
 
 
@@ -55,13 +62,25 @@ def test_d_histogram_leaves_out_records_that_failed():
     table = pilot_table()
     first_rows = table.index[table["variant"] == "first_content"]
     table.loc[first_rows[0], "status"] = "no_content_token"
-    counts = d_histogram(table, VARIANTS)
+    counts = d_histogram(table)
     totals = counts.groupby("variant")[["correct", "wrong"]].sum().sum(axis=1)
-    assert totals.to_dict() == {"aggregate": 120, "first_content": 119, "last_token": 120}
+    assert totals.to_dict() == {"first_content": 119, "last_token": 120}
+
+
+def test_aggregate_depth_is_not_binned_as_whole_layers():
+    with pytest.raises(ValueError, match="not a whole number of layers"):
+        d_histogram(pilot_table(), ["aggregate"])
+
+
+def test_depth_off_the_layer_grid_is_refused():
+    table = synthetic_table("fit", 4, seed=0, variants=("first_content",))
+    table["d"] = [1 / 3, 0.5, 1.0, 2 / 3]
+    with pytest.raises(ValueError, match="not whole layers"):
+        d_histogram(table, ["first_content"])
 
 
 def test_histogram_plot_is_written(tmp_path):
-    counts = d_histogram(pilot_table(), VARIANTS)
+    counts = d_histogram(pilot_table())
     plot_d_histogram(counts, tmp_path / "d_histogram.pdf")
     assert (tmp_path / "d_histogram.pdf").read_bytes().startswith(b"%PDF")
 
@@ -98,10 +117,45 @@ def test_surprising_cases_rank_and_carry_the_text():
     assert cases.loc[0, "question"] == "question " + cases.loc[0, "question_id"]
 
 
+def test_cases_join_the_logit_run_text_to_tuned_features():
+    table = pilot_table()
+    answers = answer_text(table)
+    answers["run_id"] = "run0_logit"
+    cases = surprising_cases(table, answers, "first_content", count=2)
+    assert cases["question"].notna().all()
+
+
+def test_cases_without_answer_text_are_refused():
+    table = pilot_table()
+    answers = answer_text(table)
+    answers["question_id"] = "other " + answers["question_id"]
+    with pytest.raises(ValueError, match="no answer row"):
+        surprising_cases(table, answers, "first_content", count=2)
+
+
+def write_pilot_features(folder, table, split="pilot"):
+    table.to_parquet(folder / "features.parquet", index=False)
+    meta = {"source": {"run_id": "run0", "lens": "logit", "split": split}, "entropy_source": None}
+    (folder / "features_meta.json").write_text(json.dumps(meta))
+    answer_text(table).to_parquet(folder / "answers.parquet", index=False)
+
+
+@pytest.mark.parametrize("split,changed_row", [("test", None), ("pilot", "test")])
+def test_report_refuses_anything_but_pilot_records(tmp_path, split, changed_row):
+    table = pilot_table()
+    if changed_row is not None:
+        table.loc[0, "split"] = changed_row
+    write_pilot_features(tmp_path, table, split)
+    with pytest.raises(ValueError, match="pilot"):
+        write_pilot_report(tmp_path, tmp_path / "report")
+    # refused before any output is written
+    assert not (tmp_path / "report").exists()
+
+
 def test_report_writes_every_output(tmp_path):
     table = pilot_table()
     table.to_parquet(tmp_path / "features.parquet", index=False)
-    meta = {"source": {"run_id": "run0", "lens": "logit"}, "entropy_source": None}
+    meta = {"source": {"run_id": "run0", "lens": "logit", "split": "pilot"}, "entropy_source": None}
     (tmp_path / "features_meta.json").write_text(json.dumps(meta))
     answer_text(table).to_parquet(tmp_path / "answers.parquet", index=False)
     summary = write_pilot_report(tmp_path, tmp_path / "report")

@@ -15,6 +15,10 @@ from ddk.features import ANSWER_KEY, VARIANTS, status_counts
 from ddk.metrics import auroc
 
 CASE_COLUMNS = ["question", "extracted_answer", "matched_alias"]
+# aggregate d is a mean over tokens, so it is not a whole number of layers
+HISTOGRAM_VARIANTS = ("first_content", "last_token")
+# a tuned run and its logit run share answers but not run ids
+CASE_KEY = ["question_id", "sample_idx"]
 
 
 def layers_in(table: pd.DataFrame) -> int:
@@ -43,14 +47,18 @@ def row_counts(table: pd.DataFrame, label: str = LABEL) -> dict:
     }
 
 
-def d_histogram(table: pd.DataFrame, variants, label: str = LABEL) -> pd.DataFrame:
+def d_histogram(table: pd.DataFrame, variants=HISTOGRAM_VARIANTS, label: str = LABEL) -> pd.DataFrame:
     """counts of each depth d = k / layers for correct and wrong answers, ok records only"""
     num_layers = layers_in(table)
     rows = []
     for variant in variants:
+        if variant not in HISTOGRAM_VARIANTS:
+            raise ValueError(f"{variant} d is not a whole number of layers, use {HISTOGRAM_VARIANTS}")
         usable = table[(table["variant"] == variant) & (table["status"] == "ok")]
-        # d is a whole number of layers over the layer count, so round to that number
-        layer_index = np.rint(usable["d"].to_numpy() * num_layers).astype(int)
+        scaled = usable["d"].to_numpy() * num_layers
+        layer_index = np.rint(scaled).astype(int)
+        if not np.allclose(scaled, layer_index, atol=1e-9):
+            raise ValueError(f"{variant} d values are not whole layers over {num_layers}")
         correct = usable[label].to_numpy()
         for k in range(1, num_layers + 1):
             at_layer = layer_index == k
@@ -128,12 +136,26 @@ def surprising_cases(table: pd.DataFrame, answers: pd.DataFrame, variant: str, c
     for column in CASE_COLUMNS:
         if column in answers.columns:
             text_columns.append(column)
-    text = answers[[*ANSWER_KEY, *text_columns]]
-    return picked[keep].merge(text, on=ANSWER_KEY, how="left").reset_index(drop=True)
+    text = answers[[*CASE_KEY, *text_columns]]
+    cases = picked[keep].merge(text, on=CASE_KEY, how="left", validate="many_to_one", indicator=True)
+    unmatched = int((cases["_merge"] != "both").sum())
+    if unmatched:
+        raise ValueError(f"{unmatched} cases have no answer row, pass the run the features came from")
+    return cases.drop(columns="_merge").reset_index(drop=True)
+
+
+def check_pilot_features(table: pd.DataFrame, meta: dict) -> None:
+    """the report reads pilot records only, so test answers never reach it"""
+    if meta["source"].get("split") != "pilot":
+        raise ValueError(f"the pilot report needs features from a pilot run, got {meta['source'].get('split')!r}")
+    others = sorted(set(table["split"].tolist()) - {"fit", "val"})
+    if others:
+        raise ValueError(f"pilot records must resolve to fit or val, found {others}")
 
 
 def write_pilot_report(run_dir: str | Path, out_dir: str | Path, features_dir: str | Path | None = None,
-                       variants=VARIANTS, case_variant: str = "first_content") -> dict:
+                       variants=VARIANTS, case_variant: str = "first_content",
+                       histogram_variants=HISTOGRAM_VARIANTS) -> dict:
     """write the pilot summary, auroc table, d histogram and cases for one model's pilot"""
     run = Path(run_dir)
     features = Path(features_dir) if features_dir is not None else run
@@ -141,9 +163,10 @@ def write_pilot_report(run_dir: str | Path, out_dir: str | Path, features_dir: s
     table = pd.read_parquet(features / "features.parquet")
     meta = json.loads((features / "features_meta.json").read_text())
     answers = pd.read_parquet(run / "answers.parquet")
+    check_pilot_features(table, meta)
 
     out.mkdir(parents=True, exist_ok=True)
-    counts = d_histogram(table, variants)
+    counts = d_histogram(table, histogram_variants)
     counts.to_csv(out / "d_histogram.csv", index=False)
     plot_d_histogram(counts, out / "d_histogram.pdf")
     pilot_auroc_table(table, variants).to_csv(out / "pilot_auroc.csv", index=False)

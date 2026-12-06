@@ -11,7 +11,7 @@ import pytest
 
 from ddk.semantic_entropy import (
     MEANING_RULE,
-    SUBSET_SEED,
+    SUBSET_MODEL,
     NliEntailment,
     cluster_answers,
     cluster_entropy,
@@ -60,7 +60,8 @@ def test_entropy_by_hand():
     assert cluster_entropy([0] * 7 + [1] * 2 + [2]) == pytest.approx(expected)
 
 
-@pytest.mark.parametrize("labels,message", [([], "at least one"), ([0, -1], "non-negative")])
+@pytest.mark.parametrize("labels,message", [([], "at least one"), ([0, -1], "non-negative"),
+                                            ([0.9, 0.2, 1], "integers")])
 def test_invalid_labels_are_rejected(labels, message):
     with pytest.raises(ValueError, match=message):
         cluster_entropy(labels)
@@ -78,6 +79,29 @@ def test_equal_normalized_text_needs_no_model():
 
 def test_empty_answers_form_their_own_meaning():
     assert cluster_answers(QUESTION, ["", "Paris", " ", "Paris"], never_called) == [0, 1, 0, 1]
+
+
+def test_numbers_that_differ_only_in_punctuation_go_to_the_model():
+    calls = []
+
+    def recording(premise, hypothesis):
+        calls.append((premise, hypothesis))
+        return False
+
+    assert cluster_answers(QUESTION, ["1.5", "15", "2.5 million", "25 million"], recording) == [0, 1, 2, 3]
+    assert calls
+
+
+def test_a_one_letter_answer_is_not_blank():
+    calls = []
+
+    def recording(premise, hypothesis):
+        calls.append(hypothesis[len(QUESTION) + 1:])
+        return True
+
+    # a lone article normalizes to nothing, but it is an answer and goes to the model
+    assert cluster_answers(QUESTION, ["", "A", "Vitamin A"], recording) == [0, 1, 1]
+    assert "A" in calls
 
 
 def test_question_goes_in_front_of_each_answer():
@@ -100,19 +124,20 @@ def fake_splits():
     return pd.DataFrame(rows)
 
 
-def test_subset_is_seeded_and_drawn_from_test_only():
-    first = pick_subset(fake_splits(), size=10, seed=3)
-    again = pick_subset(fake_splits(), size=10, seed=3)
-    other = pick_subset(fake_splits(), size=10, seed=4)
-    assert first["question_id"].tolist() == again["question_id"].tolist()
-    assert first["question_id"].tolist() != other["question_id"].tolist()
-    assert first["question_id"].str.startswith("t").all()
-    assert first["question_id"].is_unique and len(first) == 10
+def test_subset_is_the_first_test_questions_in_file_order():
+    splits = fake_splits().iloc[::-1].reset_index(drop=True)
+    subset = pick_subset(splits, size=10)
+    expected = []
+    for index in range(29, 19, -1):
+        expected.append(f"t{index:02d}")
+    assert subset["question_id"].tolist() == expected
+    assert subset["test_position"].tolist() == list(range(10))
+    assert (subset["split"] == "test").all()
 
 
 @pytest.mark.parametrize("size", [0, 31])
 def test_subset_size_outside_the_pool_is_rejected(size):
-    with pytest.raises(ValueError, match="cannot draw"):
+    with pytest.raises(ValueError, match="cannot take"):
         pick_subset(fake_splits(), size=size)
 
 
@@ -122,16 +147,13 @@ def test_repeated_ids_are_rejected():
         pick_subset(splits, size=5)
 
 
-def test_committed_subset_matches_its_seed():
+def test_committed_subset_is_the_first_500_test_questions():
     splits = pd.read_csv(ROOT / "data" / "splits.csv", dtype={"question_id": str})
     saved = pd.read_csv(ROOT / "data" / "semantic_subset.csv", dtype={"question_id": str})
-    test_ids = set(splits.loc[splits["split"] == "test", "question_id"])
+    test_ids = splits.loc[splits["split"] == "test", "question_id"].tolist()
     assert len(saved) == 500 and saved["question_id"].is_unique
-    assert set(saved["question_id"]) <= test_ids
-    assert (saved["subset_seed"] == SUBSET_SEED).all()
-    # the committed file is the record, this only shows the script and seed produced it
-    redrawn = pick_subset(splits)
-    assert saved["question_id"].tolist() == redrawn["question_id"].tolist()
+    # the same ids, in the same order, as a --limit 500 run over the test split
+    assert saved["question_id"].tolist() == test_ids[:500]
 
 
 def test_script_refuses_to_redraw_without_force(tmp_path, monkeypatch):
@@ -154,14 +176,14 @@ def sampled_run(path, answers_by_question, **decoding_changes):
     pd.DataFrame(rows).to_parquet(path / "answers.parquet", index=False)
     decoding = {"max_new_tokens": 32, "do_sample": True, "temperature": 1.0, "num_samples": 10}
     decoding.update(decoding_changes)
-    manifest = {"run_id": "sampled", "model_name": "tiny", "model_revision": "0" * 40, "split": "test",
-                "decoding": decoding}
+    manifest = {"run_id": "sampled", "model_name": SUBSET_MODEL, "model_revision": "0" * 40, "split": "test",
+                "seed": 0, "precision": "fp16", "decoding": decoding}
     (path / "manifest.json").write_text(json.dumps(manifest))
     return path
 
 
-def write_subset(path, ids):
-    pd.DataFrame({"question_id": ids, "split": "test", "subset_seed": 0}).to_csv(path, index=False)
+def write_subset(path, ids, split="test"):
+    pd.DataFrame({"question_id": ids, "split": split, "test_position": range(len(ids))}).to_csv(path, index=False)
     return path
 
 
@@ -182,6 +204,10 @@ def test_run_entropy_per_question(tmp_path):
     assert table["n_clusters"].tolist() == [1, 2]
     assert meta["questions"] == 2 and meta["ignored_questions"] == 1
     assert meta["meaning_rule"] == MEANING_RULE
+    assert meta["seed"] == 0 and meta["precision"] == "fp16"
+    assert len(meta["answers_sha256"]) == 64
+    assert table["model_name"].unique().tolist() == [SUBSET_MODEL]
+    assert table["run_id"].unique().tolist() == ["sampled"]
 
 
 def test_missing_subset_question_is_refused(tmp_path):
@@ -209,6 +235,24 @@ def test_run_outside_the_sampling_mode_is_refused(tmp_path, changes, message):
         write_semantic_entropy(run, subset, tmp_path / "out", fake_entails)
 
 
+def test_run_from_another_model_is_refused(tmp_path):
+    run = sampled_run(tmp_path / "run", {"q1": ["Paris"] * 10})
+    manifest = json.loads((run / "manifest.json").read_text())
+    manifest["model_name"] = "HuggingFaceTB/SmolLM2-1.7B-Instruct"
+    (run / "manifest.json").write_text(json.dumps(manifest))
+    subset = write_subset(tmp_path / "subset.csv", ["q1"])
+    with pytest.raises(ValueError, match="the subset compares"):
+        write_semantic_entropy(run, subset, tmp_path / "out", fake_entails)
+
+
+@pytest.mark.parametrize("ids,split,message", [([], "test", "no questions"), (["q1"], "val", "test questions only")])
+def test_bad_subset_files_are_refused(tmp_path, ids, split, message):
+    run = sampled_run(tmp_path / "run", {"q1": ["Paris"] * 10})
+    subset = write_subset(tmp_path / "subset.csv", ids, split)
+    with pytest.raises(ValueError, match=message):
+        write_semantic_entropy(run, subset, tmp_path / "out", fake_entails)
+
+
 def test_run_on_another_split_is_refused(tmp_path):
     run = sampled_run(tmp_path / "run", {"q1": ["Paris"] * 10})
     manifest = json.loads((run / "manifest.json").read_text())
@@ -224,4 +268,4 @@ def test_real_nli_model_needs_both_directions():
     entails = NliEntailment(device="cpu")
     assert same_meaning(QUESTION, "Paris", "It is Paris", entails)
     assert not same_meaning(QUESTION, "Paris", "Lyon", entails)
-    assert entails.revision
+    assert len(entails.revision) == 40

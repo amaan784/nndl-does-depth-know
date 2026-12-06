@@ -61,6 +61,7 @@ def select_and_freeze(fit_dir: str | Path, val_dir: str | Path, out_dir: str | P
         if candidate_variant == variant:
             prespecified[name] = detector
     winner = detectors[(variant, str(selected["feature_set"]))]
-    frozen = freeze(winner, selected, comparison, fit_meta, val_meta, label, seed, prespecified)
+    frozen = freeze(winner, selected, comparison, fit_meta, val_meta, label, seed, rule=SELECTION_RULE,
+                    prespecified=prespecified)
     save_frozen(frozen, out / "frozen_config.yaml")
     return frozen
