@@ -233,3 +233,35 @@ def test_handoff_flags_quantization_that_does_not_match_precision():
     lying = check_manifest({**base, "precision": "int8", "quantization": quantization_settings("int8"),
                             "lens_meta": {"model_precision": "fp16"}, "lens_precision_matches_run": True}, answers, layers)
     assert any("lens_precision_matches_run" in e for e in lying["examples"])
+
+
+# --- int8 alignment profile ------------------------------------------------------------------
+
+T4_INT8 = {"max_abs_logit_diff": 0.015625, "max_gen_logprob_diff": 1.0135, "max_top_minus_gen_logprob": 1.43,
+           "gen_diff_over_soft": 59, "agree": 173, "total": 191}  # measured on Colab, 64 pilot questions
+
+
+def _check(stats, precision):
+    import pandas as pd
+
+    from ddk.cache_run import alignment_check
+
+    return alignment_check(stats, pd.DataFrame({"trace_status": ["ok"]}), "logit", precision)
+
+
+def test_measured_int8_stats_pass_the_int8_profile_only():
+    assert not _check(T4_INT8, "fp16")["passed"]  # what failed on Colab
+    c = _check(T4_INT8, "int8")
+    assert c["passed"] and c["profile"] == "int8_approximate" and c["top_agreement"] == round(173 / 191, 4)
+    assert _check({**T4_INT8, "max_gen_logprob_diff": 0.02, "gen_diff_over_soft": 0, "agree": 191}, "int4")["profile"] == "exact"
+
+
+@pytest.mark.parametrize("damage", [
+    {"agree": 20},                          # a shift: top token rarely matches
+    {"gen_diff_over_soft": 180},            # a shift: nearly every token moves
+    {"max_abs_logit_diff": 0.5},            # lens does not reproduce the model
+    {"max_gen_logprob_diff": float("nan")},
+    {"total": 0, "agree": 0, "gen_diff_over_soft": 0},
+])
+def test_int8_profile_fails_on_shifts_and_bad_values(damage):
+    assert not _check({**T4_INT8, **damage}, "int8")["passed"]
