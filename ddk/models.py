@@ -20,6 +20,7 @@ class LoadedModel:
     dtype: str
     num_layers: int
     hub_generation_config: dict  # the model's published defaults, replaced at load time
+    quantization: dict | None = None  # bitsandbytes settings for int8 / int4, None otherwise
 
 
 def clean_generation_config(hub_config, tokenizer):
@@ -48,15 +49,39 @@ def resolve_revision(name: str, revision: str) -> str:
     return HfApi().model_info(name, revision=revision).sha
 
 
+# Every bitsandbytes knob set explicitly, so library defaults cannot change a run silently.
+# int8: LLM.int8() with the standard outlier threshold. int4: NF4 (QLoRA), fp16 compute,
+# no double quantization. The output head and final norm stay fp16 in both.
+QUANT_SETTINGS = {
+    "int8": {"load_in_8bit": True, "llm_int8_threshold": 6.0, "llm_int8_has_fp16_weight": False},
+    "int4": {"load_in_4bit": True, "bnb_4bit_quant_type": "nf4", "bnb_4bit_compute_dtype": "float16",
+             "bnb_4bit_use_double_quant": False},
+}
+
+
+def quantization_settings(precision: str) -> dict | None:
+    return dict(QUANT_SETTINGS[precision]) if precision in QUANT_SETTINGS else None
+
+
 def quantization_config(precision: str):
-    if precision not in ("int8", "int4"):
+    settings = quantization_settings(precision)
+    if settings is None:
         return None
     import torch
     from transformers import BitsAndBytesConfig
 
-    if precision == "int8":
-        return BitsAndBytesConfig(load_in_8bit=True)
-    return BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_compute_dtype=torch.float16)
+    if "bnb_4bit_compute_dtype" in settings:
+        settings["bnb_4bit_compute_dtype"] = getattr(torch, settings["bnb_4bit_compute_dtype"])
+    return BitsAndBytesConfig(**settings)
+
+
+def check_head_unquantized(model) -> None:
+    """The lens reads the output head and final norm, so both must stay full precision."""
+    import torch
+
+    head = model.get_output_embeddings()
+    if type(head) is not torch.nn.Linear or head.weight.dtype not in (torch.float16, torch.bfloat16, torch.float32):
+        raise TypeError(f"output head is {type(head).__name__} with {head.weight.dtype}, expected an unquantized Linear")
 
 
 def load_tokenizer(name: str, revision: str):
@@ -85,6 +110,8 @@ def load_model(cfg: ModelConfig, device: str = "auto") -> LoadedModel:
     model = AutoModelForCausalLM.from_pretrained(cfg.name, **kwargs)
     if quant is None:
         model = model.to(device)
+    else:
+        check_head_unquantized(model)
     model.eval()
     hub_gen = model.generation_config.to_diff_dict()
     model.generation_config = clean_generation_config(model.generation_config, tok)
@@ -98,4 +125,5 @@ def load_model(cfg: ModelConfig, device: str = "auto") -> LoadedModel:
         dtype=str(dtype).replace("torch.", ""),
         num_layers=model.config.num_hidden_layers,
         hub_generation_config=hub_gen,
+        quantization=quantization_settings(cfg.precision),
     )

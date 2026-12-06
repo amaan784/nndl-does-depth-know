@@ -42,7 +42,7 @@ from ddk.config import CACHE_SCHEMA_VERSION, RunConfig, save_config
 from ddk.generate import generate_batch
 from ddk.grading import GRADER_VERSION
 from ddk.prompting import PROMPT_VERSION
-from ddk.run import answer_row, git_state, manifest, run_start
+from ddk.run import answer_row, git_state, library_versions, manifest, run_start
 
 PROGRESS = "progress.json"
 
@@ -52,7 +52,9 @@ class ResumeMismatch(RuntimeError):
 
 
 def lm_info(lm) -> dict:
-    return {k: getattr(lm, k) for k in ("name", "revision", "precision", "device", "dtype", "num_layers", "hub_generation_config")}
+    info = {k: getattr(lm, k) for k in ("name", "revision", "precision", "device", "dtype", "num_layers", "hub_generation_config")}
+    info["quantization"] = getattr(lm, "quantization", None)
+    return info
 
 
 def device_type(lm) -> str:
@@ -71,6 +73,7 @@ def fingerprint(cfg: RunConfig, lm, lens, question_ids: list[str], do_cache: boo
         "config": config,
         "model_revision": lm.revision,
         "precision": lm.precision,
+        "quantization": getattr(lm, "quantization", None),
         "device_type": device_type(lm),
         "prompt_version": PROMPT_VERSION,
         "grader_version": GRADER_VERSION,
@@ -89,15 +92,11 @@ def _lens_identity(lens) -> dict | None:
 
 
 def session_record(lm) -> dict:
-    import torch
-    import transformers
-
     return {
         "started_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "device": str(lm.device) if hasattr(lm, "device") else str(lm.model.device),
         "platform": platform.platform(),
-        "versions": {"python": platform.python_version(), "torch": torch.__version__,
-                     "transformers": transformers.__version__},
+        "versions": library_versions(),
         **git_state(),
     }
 

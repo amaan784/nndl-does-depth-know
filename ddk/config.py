@@ -56,6 +56,10 @@ class RunConfig:
             raise ValueError(f"unknown split {self.data.split!r}")
         if self.decoding.num_samples > 1 and not self.decoding.do_sample:
             raise ValueError("num_samples > 1 requires do_sample: true")
+        if self.decoding.num_samples < 1 or self.decoding.max_new_tokens < 1:
+            raise ValueError("num_samples and max_new_tokens must be positive")
+        if self.decoding.do_sample and not self.decoding.temperature > 0:
+            raise ValueError("sampling needs temperature > 0")
         if self.batch_size < 1 or self.checkpoint_every < 1:
             raise ValueError("batch_size and checkpoint_every must be positive")
 
