@@ -90,10 +90,20 @@ def _require_split(table: pd.DataFrame, split: str) -> None:
         raise ValueError(f"expected only {split!r} records, found {others}, test rows never inform a fit")
 
 
+def _require_one_per_question(table: pd.DataFrame) -> None:
+    # pilot rows next to a full run, or a sampled run, would count a question twice
+    repeated = table[table.duplicated(["variant", "question_id"])]
+    if not repeated.empty:
+        first = repeated["question_id"].iloc[0]
+        raise ValueError(f"{len(repeated)} records repeat a question within a variant, first {first}, "
+                         "keep one record per question")
+
+
 def fit_detector(table: pd.DataFrame, columns: list[str], label: str = LABEL,
                  l2: float = DEFAULT_L2) -> LogisticDetector:
     """fit on fit-split records with status ok, scaling learned from those records only"""
     _require_split(table, "fit")
+    _require_one_per_question(table)
     usable = table[table["status"] == "ok"]
     features = _matrix(usable, columns)
     errors = 1.0 - usable[label].to_numpy(dtype=float)
@@ -154,6 +164,8 @@ def compare_on_validation(fit_table: pd.DataFrame, val_table: pd.DataFrame, feat
     """
     _require_split(fit_table, "fit")
     _require_split(val_table, "val")
+    _require_one_per_question(fit_table)
+    _require_one_per_question(val_table)
     fit_keys = common_ok_ids(fit_table, variants)
     val_keys = common_ok_ids(val_table, variants)
     num_layers = 0
