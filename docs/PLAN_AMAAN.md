@@ -18,6 +18,7 @@ ddk/
   pilot.py         # pilot gate: row counts, d histogram, first auroc table, cases to inspect
   semantic_entropy.py  # fixed test subset, meaning clusters, semantic entropy per question
   selection.py     # saved features -> feature_spec.yaml, validation_results.csv, frozen_config.yaml
+  main_table.py    # held-out scores, paired intervals, risk-coverage, semantic-entropy subset
 scripts/
   build_features.py
   score.py
@@ -25,6 +26,7 @@ scripts/
   pick_semantic_subset.py
   semantic_entropy.py
   select_detector.py
+  main_table.py
 ```
 
 ## Feature definitions
@@ -150,3 +152,20 @@ python scripts/score.py --frozen frozen_config.yaml --features-dir <run_dir> --o
 ```
 
 Scoring refuses features from another model revision, lens or layer count. Records that are not `ok` keep their status and get no risk.
+
+## Held-out main table
+
+Run once per model pair after both freezes, on the test features:
+
+```bash
+python scripts/main_table.py --out-dir <dir> \
+    --run qwen <qwen_frozen_config.yaml> <qwen_test_features> \
+    --run smollm2 <smollm2_frozen_config.yaml> <smollm2_test_features> \
+    --semantic qwen <semantic_entropy.parquet>
+```
+
+- Only test records are read, and only those with status `ok` under the frozen variant are scored. Excluded records are counted per status in `main_table_meta.json`.
+- Methods: unfitted final confidence (the reference), unfitted mean log prob, every prespecified detector except the one-column confidence and log prob fits (they only rescale the baselines), and the selected detector.
+- Each row of `main_table.csv` gives N, the number wrong, AUROC with its paired percentile interval, the gap to final confidence with its paired interval, and AURC. The bootstrap uses the frozen seed and replicate count.
+- The semantic-entropy rows use only subset questions that are `ok` under the frozen variant, with final confidence, the selected detector and semantic entropy all on those same questions.
+- `risk_coverage.pdf` plots selective risk against coverage for final confidence and the selected detector, one panel per model with its N. `heldout_scores.parquet` keeps every method's risk per question.

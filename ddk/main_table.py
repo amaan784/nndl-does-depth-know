@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
+from matplotlib.figure import Figure
 
 from ddk.baselines import baseline_risk
 from ddk.bootstrap import paired_bootstrap
 from ddk.features import ANSWER_KEY, LABEL_COLUMNS
 from ddk.metrics import aurc, auroc, risk_coverage_curve
-from ddk.scorer import FrozenDetector, check_features_match
+from ddk.scorer import FrozenDetector, check_features_match, load_frozen
+from ddk.selection import load_features
 
 UNFITTED = ("confidence", "logprob")
 HELD_OUT_SPLIT = "test"
@@ -91,3 +96,99 @@ def evaluate_methods(scores: pd.DataFrame, label: str, seed: int, replicates: in
             row["gap_high"] = gaps.loc[method, "high"]
         rows.append(row)
     return pd.DataFrame(rows), result.to_dict()
+
+
+def _plain(value):
+    # numpy scalars from pandas counts are not json serializable as they are
+    if hasattr(value, "item"):
+        return value.item()
+    return str(value)
+
+
+def semantic_subset_scores(scores: pd.DataFrame, semantic: pd.DataFrame) -> pd.DataFrame:
+    """held-out scores restricted to questions that also have semantic entropy, plus that column
+
+    only the greedy answer's record is scored, so each question appears once
+    """
+    if not semantic["question_id"].is_unique:
+        raise ValueError("semantic entropy has repeated question ids")
+    entropy = semantic.set_index("question_id")["semantic_entropy"]
+    matched = scores[scores["question_id"].isin(set(entropy.index))].reset_index(drop=True)
+    if matched.empty:
+        raise ValueError("no held-out question has semantic entropy")
+    matched["semantic_entropy"] = matched["question_id"].map(entropy).to_numpy()
+    return matched
+
+
+def plot_risk_coverage(curves: dict, path: str | Path, methods=("confidence", "selected")) -> None:
+    """selective risk against coverage, one panel per model, evaluated n in each title"""
+    figure = Figure(figsize=(3.4 * len(curves), 2.8))
+    axes = figure.subplots(1, len(curves), squeeze=False)[0]
+    for axis, (model, (scores, label)) in zip(axes, curves.items()):
+        correct = scores[label].to_numpy()
+        for method in methods:
+            curve = risk_coverage_curve(scores[method].to_numpy(), correct)
+            axis.step(curve["coverage"], curve["selective_risk"], where="post", label=method)
+        axis.set_title(f"{model} (n={len(scores)})")
+        axis.set_xlabel("coverage (share of answers accepted)")
+        axis.set_xlim(0.0, 1.0)
+    axes[0].set_ylabel("selective risk (share wrong)")
+    axes[0].legend(fontsize=7)
+    figure.tight_layout()
+    figure.savefig(path)
+
+
+def write_main_table(runs: dict, out_dir: str | Path, semantic: dict | None = None,
+                     replicates: int | None = None) -> pd.DataFrame:
+    """runs maps a model name to (frozen config path, test features directory)
+
+    semantic optionally maps a model name to its semantic_entropy.parquet
+    """
+    semantic = semantic or {}
+    unknown = sorted(set(semantic) - set(runs))
+    if unknown:
+        raise ValueError(f"semantic entropy given for models without a run: {unknown}")
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    tables = []
+    all_scores = []
+    curves = {}
+    bootstraps = {}
+    counts = {}
+    for model, (frozen_path, features_dir) in runs.items():
+        frozen = load_frozen(frozen_path)
+        table, meta = load_features(features_dir)
+        scores, count = heldout_scores(frozen, table, meta)
+        settings = frozen.metrics
+        draws = replicates or settings["bootstrap_replicates"]
+        rows, bootstrap = evaluate_methods(scores, frozen.label, frozen.seed, draws,
+                                           settings["bootstrap_confidence"], settings["reference"])
+        rows.insert(0, "evaluated_on", "held-out")
+        rows.insert(0, "model", model)
+        rows["variant"] = frozen.variant
+        rows["selected_feature_set"] = frozen.feature_set
+        tables.append(rows)
+        bootstraps[model] = bootstrap
+        counts[model] = count
+        curves[model] = (scores, frozen.label)
+        all_scores.append(scores.assign(model=model, variant=frozen.variant))
+
+        if model in semantic:
+            matched = semantic_subset_scores(scores, pd.read_parquet(semantic[model]))
+            keep = [*ANSWER_KEY, *LABEL_COLUMNS, "confidence", "selected", "semantic_entropy"]
+            subset_rows, subset_bootstrap = evaluate_methods(matched[keep], frozen.label, frozen.seed, draws,
+                                                             settings["bootstrap_confidence"], settings["reference"])
+            subset_rows.insert(0, "evaluated_on", "semantic-entropy subset")
+            subset_rows.insert(0, "model", model)
+            subset_rows["variant"] = frozen.variant
+            subset_rows["selected_feature_set"] = frozen.feature_set
+            tables.append(subset_rows)
+            bootstraps[f"{model} semantic-entropy subset"] = subset_bootstrap
+
+    main = pd.concat(tables, ignore_index=True)
+    main.to_csv(out / "main_table.csv", index=False)
+    pd.concat(all_scores, ignore_index=True).to_parquet(out / "heldout_scores.parquet", index=False)
+    plot_risk_coverage(curves, out / "risk_coverage.pdf")
+    summary = {"counts": counts, "bootstrap": bootstraps}
+    (out / "main_table_meta.json").write_text(json.dumps(summary, indent=2, default=_plain) + "\n")
+    return main
