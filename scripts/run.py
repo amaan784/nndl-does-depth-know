@@ -21,10 +21,19 @@ from ddk.models import load_model
 from ddk.runner import run
 
 
+def run_id_for(run_id: str, limit: int | None, lens: str | None, no_cache: bool) -> str:
+    """A limited run and a tuned-lens run each get their own directory, so neither resumes into another run."""
+    if limit is not None:
+        run_id = f"{run_id}_first{limit}"
+    if lens and not no_cache:
+        run_id = f"{run_id}_tuned"
+    return run_id
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True)
-    ap.add_argument("--lens", default=None, help="tuned lens directory. Default: logit lens")
+    ap.add_argument("--lens", default=None, help="tuned lens directory. Default: logit lens. Adds _tuned to run_id")
     ap.add_argument("--no-cache", action="store_true", help="generate and grade only")
     ap.add_argument("--limit", type=int, default=None, help="first N questions only. Changes run_id")
     ap.add_argument("--output-dir", default=None, help="override the config's output_dir (for example on Drive)")
@@ -37,8 +46,8 @@ def main() -> None:
         cfg = dataclasses.replace(cfg, output_dir=args.output_dir)
     records = load_records(cfg.data.split, cfg.data.splits_file)
     if args.limit is not None:
-        cfg = dataclasses.replace(cfg, run_id=f"{cfg.run_id}_first{args.limit}")
         records = records[: args.limit]
+    cfg = dataclasses.replace(cfg, run_id=run_id_for(cfg.run_id, args.limit, args.lens, args.no_cache))
     lm = load_model(cfg.model, cfg.device)
     lens = None
     if not args.no_cache:

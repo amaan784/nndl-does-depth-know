@@ -79,14 +79,27 @@ Values: `lens, gen_token_id, final_top_token_id, top_token_id, p_top, p_final_to
 
 **`manifest.json`** also records `generation_settings` (every decoding knob, set explicitly) and `hub_generation_config_replaced`. Hub defaults are replaced at load time because Qwen2.5 ships `repetition_penalty 1.1`, `top_k 20`, `top_p 0.8` and `temperature 0.7`, which would otherwise leak into greedy decoding.
 
+## Tuned lens
+
+- One lens per model, following Belrose et al. (2023). Layer l < L uses `unembed(final_norm(h + W_l h + b_l))`. Layer L uses the model's own head, so a tuned-lens cache still reproduces the model output exactly.
+- Translators start at identity, which is the logit lens, and are trained to minimize KL(model final distribution || lens distribution).
+- Training text: rendered chat prompt plus the reference answer for the 5,000 `lens` questions (TriviaQA train). 10% is held out. The answer only supplies realistic answer-position inputs. The target is the model's own distribution, so no label leaks, though the text is not the model's own generation and no end-of-turn token follows it.
+- The chat template before the question (31 tokens for Qwen, 32 for SmolLM2) is identical in every prompt, so those positions are masked out of training and of the held-out KL. Held-out KL therefore covers only positions from the question onward.
+- Defaults: 1 epoch, batch 8, 256 random positions per batch, Adam lr 1e-3 with warmup and linear decay (the peak multiplier is about 0.91), seed from the run config.
+- Overlap note for the paper: IDs are disjoint, but under grader normalization 40 of the 5,000 experiment questions nearly duplicate a TriviaQA train question, and 2 of those (1 val, 1 test) are lens prompts. The lens never sees answers as labels, so the effect is negligible.
+- Train: `python scripts/train_lens.py --config configs/qwen_fp16_pilot.yaml --out <dir>`. It saves nothing unless the tuned lens beats the logit lens on held-out KL at every layer below the last, and it checks that the reloaded lens reproduces the held-out KL before moving it into place. `load_lens` refuses a checkpoint without `passed: true`.
+- Saved as `translators.safetensors` plus `lens_meta.json`: model name, revision, precision, dtype and device, layer order, train config with `prefix_len`, train and holdout ID hashes, dataset revision, splits-file hash, git commit, and per-layer held-out KL for both lenses. Loading checks model name, revision, layer count and format, and adds the weights' sha256 and path, which the cache records in the run manifest.
+- Cache with it: `python scripts/cache.py --run-dir <run> --lens <dir>` on a copy of the run directory, since there is one token_layers file per lens. The script refuses to replace a cache built with a different lens unless given `--force`. Only the residual view uses the tuned lens.
+
 ## Running
 
 ```bash
 python scripts/run.py --config configs/qwen_fp16_pilot.yaml            # generate, grade, cache (logit lens)
-python scripts/run.py --config configs/qwen_fp16_pilot.yaml --lens DIR # residual view with a tuned lens
+python scripts/run.py --config configs/qwen_fp16_pilot.yaml --lens DIR # tuned lens, run_id gets _tuned
 python scripts/run.py --config ... --no-cache                          # generate and grade only
 ```
 
+- A `--lens` run writes to `<run_id>_tuned`, so logit-lens and tuned-lens runs live side by side and never resume into each other. On the same device and batch size the tuned run's answers are identical to the logit run's, which is a free consistency check.
 - Output: `<output_dir>/<run_id>/` with `answers.parquet`, `token_layers.parquet`, `manifest.json`, `alignment_check.json`, `run_config.yaml` and `progress.json`. Point `output_dir` at Drive on Colab.
 - Checkpoints every `checkpoint_every` questions (default 500). Each chunk is generated, graded and cached, its shards are written atomically, and only then is the chunk recorded in `progress.json`. Re-running the same command resumes. A chunk written but not recorded is redone, so it appears once.
 - Batches are cut within each chunk, so a resumed run feeds the model the same batches as a clean run. Sampled runs seed each batch from (seed, batch start).
