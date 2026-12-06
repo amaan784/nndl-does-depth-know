@@ -1,31 +1,38 @@
 """Check that a finished run can be used from its files alone, as the detector will use it.
 
-Every check reads only answers.parquet, token_layers.parquet and manifest.json (plus the
-tokenizer for the span checks). Nothing is regenerated.
+The file checks read only answers.parquet, token_layers.parquet and manifest.json (plus the
+tokenizer for span checks). Nothing is regenerated.
 
   schema      documented columns present, key columns unique, Int64 first content index
-  manifest    provenance fields present, grader, prompt and cache versions match this code
-  regrade     every answer re-graded from raw_output and aliases reproduces the stored grade
-  layers      each (answer, token) has exactly layers 1..L, rows exist for exactly the span tokens
-  trace       a trajectory rebuilt from shuffled rows equals the one from ordered rows
+  manifest    provenance fields present and non-null, versions match this code
+  coverage    questions match the split in the splits file (same order), num_samples per question
+  regrade     every answer re-graded from raw_output and aliases reproduces the stored grade,
+              and the stored character span holds the extracted answer
+  layers      rows exist for exactly the span tokens, each with layers 1..L once
+  values      every value finite, probabilities in [0, 1], entropies in [0, log V]
+  trace       reader contract: trajectories rebuilt from shuffled rows by key equal the ordered ones
   tokens      gen_token_id matches gen_token_ids, last layer top equals final_top_token_id
-  spans       (tokenizer) span and first content token recomputed from the stored tokens match
-  first       the first content token lies in the span and decodes to the first answer word
+  first       first content token lies in the span and holds the first answer word's first character
+  spans       (tokenizer) span columns recomputed from the stored tokens match
 
-check_run returns a report with one entry per check: passed, number checked, and up to
-five failing examples.
+The file checks cannot see a value written under the wrong layer or token, since any such
+mislabelling is self-consistent. check_recompute closes that gap: it re-runs the cache
+forward pass for a sample of answers and compares every stored value.
+
+Each check returns passed, number checked, number failed and up to five examples.
 """
 
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from ddk.config import CACHE_SCHEMA_VERSION
-from ddk.grading import GRADER_VERSION, grade, normalize
+from ddk.grading import GRADER_VERSION, grade
 from ddk.prompting import PROMPT_VERSION
 
 ANSWER_COLUMNS = [
@@ -41,14 +48,19 @@ LAYER_COLUMNS = [
     "entropy_resid", "entropy_attn", "entropy_mlp",
 ]
 LAYER_KEY = ["run_id", "question_id", "sample_idx", "answer_token_index", "layer"]
-TRACE_VALUES = ["top_token_id", "p_top", "p_final_token", "p_gen_token", "entropy_resid", "entropy_attn", "entropy_mlp"]
+TOKEN_KEY = ["question_id", "sample_idx", "answer_token_index"]
+PROBS = ["p_top", "p_final_token", "p_gen_token"]
+ENTROPIES = ["entropy_resid", "entropy_attn", "entropy_mlp"]
+TRACE_VALUES = ["top_token_id", *PROBS, *ENTROPIES]
 MANIFEST_FIELDS = [
-    "run_id", "seed", "model_name", "model_revision", "tokenizer_revision", "precision", "num_layers",
-    "dataset_revision", "splits_file_sha256", "cache_schema_version", "grader_version", "prompt_version",
-    "git_commit", "lens", "batch_size", "generation_settings",
+    "run_id", "split", "n_questions", "seed", "decoding", "model_name", "model_revision", "tokenizer_revision",
+    "precision", "num_layers", "dataset_revision", "splits_file_sha256", "cache_schema_version",
+    "grader_version", "prompt_version", "git_commit", "lens", "batch_size", "generation_settings",
 ]
 GRADE_FIELDS = ["extracted_answer", "normalized_answer", "matched_alias", "match_type", "correct_strict", "correct_lenient"]
 SPAN_FIELDS = ["answer_token_start", "answer_token_end", "first_content_token_idx", "trace_status"]
+PROB_TOL = 1e-4
+ENTROPY_TOL = 1e-2
 
 
 def _result(name: str, checked: int, failures: list) -> dict:
@@ -56,15 +68,25 @@ def _result(name: str, checked: int, failures: list) -> dict:
             "examples": [str(f) for f in failures[:5]]}
 
 
-def _same(a, b) -> bool:
-    if a is None or (isinstance(a, float) and np.isnan(a)) or a is pd.NA:
-        return b is None or (isinstance(b, float) and np.isnan(b)) or b is pd.NA
-    return a == b
+def _missing(x) -> bool:
+    return x is None or x is pd.NA or (isinstance(x, float) and math.isnan(x))
 
+
+def _same(a, b) -> bool:
+    return _missing(b) if _missing(a) else (not _missing(b) and a == b)
+
+
+def _key(r) -> str:
+    return f"{r.question_id}/{int(r.sample_idx)}"
+
+
+# --- file checks -------------------------------------------------------------------
 
 def check_schema(answers: pd.DataFrame, layers: pd.DataFrame) -> dict:
     fails = [f"answers missing {c}" for c in ANSWER_COLUMNS if c not in answers]
     fails += [f"token_layers missing {c}" for c in LAYER_COLUMNS if c not in layers]
+    if answers.empty:
+        fails.append("answers.parquet has no rows")
     if not fails:
         if answers.duplicated(["question_id", "sample_idx"]).any():
             fails.append("duplicate (question_id, sample_idx) in answers")
@@ -80,41 +102,65 @@ def check_schema(answers: pd.DataFrame, layers: pd.DataFrame) -> dict:
 
 
 def check_manifest(man: dict, answers: pd.DataFrame, layers: pd.DataFrame) -> dict:
-    fails = [f"missing {k}" for k in MANIFEST_FIELDS if k not in man]
+    fails = [f"{k} missing or null" for k in MANIFEST_FIELDS if _missing(man.get(k))]
     expected = {"grader_version": GRADER_VERSION, "prompt_version": PROMPT_VERSION,
                 "cache_schema_version": CACHE_SCHEMA_VERSION}
-    fails += [f"{k} is {man.get(k)}, this code is {v}" for k, v in expected.items() if k in man and man[k] != v]
-    if "run_id" in man and set(answers["run_id"]) != {man["run_id"]}:
-        fails.append("answers run_id differs from the manifest")
-    if "lens" in man and len(layers) and set(layers["lens"]) != {man["lens"]}:
-        fails.append(f"token_layers lens {sorted(set(layers['lens']))} differs from manifest {man['lens']}")
-    if "model_revision" in man and set(answers["model_revision"]) != {man["model_revision"]}:
-        fails.append("answers model_revision differs from the manifest")
+    fails += [f"{k} is {man[k]}, this code is {v}" for k, v in expected.items() if not _missing(man.get(k)) and man[k] != v]
+    for col, field in [("run_id", "run_id"), ("model_revision", "model_revision"), ("model_name", "model_name"),
+                       ("precision", "precision"), ("split", "split")]:
+        vals = set(answers[col].tolist())
+        if vals != {man.get(field)}:
+            fails.append(f"answers {col} {sorted(map(str, vals))[:3]} differs from manifest {man.get(field)!r}")
+    if len(layers) and set(layers["lens"]) != {man.get("lens")}:
+        fails.append(f"token_layers lens {sorted(set(layers['lens']))} differs from manifest {man.get('lens')!r}")
     return _result("manifest", len(MANIFEST_FIELDS), fails)
+
+
+def check_coverage(man: dict, answers: pd.DataFrame, splits_file: str | Path | None = "data/splits.csv") -> dict:
+    """Question IDs and their order match the split (a prefix for --limit runs), num_samples each."""
+    fails = []
+    qids = answers.drop_duplicates("question_id")["question_id"].tolist()
+    if man.get("n_questions") != len(qids):
+        fails.append(f"{len(qids)} questions in answers, manifest n_questions {man.get('n_questions')}")
+    k = (man.get("decoding") or {}).get("num_samples")
+    want = list(range(k)) if k else None
+    for qid, s in answers.groupby("question_id", sort=False)["sample_idx"]:
+        if sorted(int(x) for x in s) != want:
+            fails.append(f"{qid} has sample_idx {sorted(s.tolist())}, expected 0..{(k or 0) - 1}")
+    if splits_file is not None and Path(splits_file).exists():
+        from ddk.data.splits import ids_for, load_split_file
+        from ddk.run import sha256_file
+
+        if sha256_file(splits_file) != man.get("splits_file_sha256"):
+            fails.append(f"{splits_file} differs from the splits file the run used (sha256)")
+        else:
+            split_ids = ids_for(load_split_file(str(splits_file)), man["split"])
+            if qids != split_ids[: len(qids)]:
+                bad = next(i for i, (a, b) in enumerate(zip(qids, split_ids + [None] * len(qids))) if a != b)
+                fails.append(f"question {bad} is {qids[bad]}, split {man['split']!r} has {split_ids[bad] if bad < len(split_ids) else 'nothing'}")
+    return _result("coverage", len(answers), fails)
 
 
 def check_regrade(answers: pd.DataFrame) -> dict:
     fails = []
     for row in answers.itertuples(index=False):
         g = grade(row.raw_output, list(row.aliases))
-        for f in GRADE_FIELDS:
-            if not _same(getattr(g, f), getattr(row, f)):
-                fails.append(f"{row.question_id}/{row.sample_idx} {f}: stored {getattr(row, f)!r}, regraded {getattr(g, f)!r}")
-                break
+        bad = next((f for f in GRADE_FIELDS if not _same(getattr(g, f), getattr(row, f))), None)
+        if bad:
+            fails.append(f"{_key(row)} {bad}: stored {getattr(row, bad)!r}, regraded {getattr(g, bad)!r}")
+        elif row.raw_output[row.answer_char_start:row.answer_char_end] != row.extracted_answer:
+            fails.append(f"{_key(row)}: characters {row.answer_char_start}..{row.answer_char_end} are not the extracted answer")
     return _result("regrade", len(answers), fails)
 
 
 def check_layers(answers: pd.DataFrame, layers: pd.DataFrame, num_layers: int) -> dict:
     """Rows exist for exactly the span tokens of each answer, each with layers 1..L once."""
     fails = []
-    expected = set()
-    for row in answers.itertuples(index=False):
-        for j in range(int(row.answer_token_start), int(row.answer_token_end)):
-            expected.add((row.question_id, int(row.sample_idx), j))
-    per_token = layers.groupby(["question_id", "sample_idx", "answer_token_index"])["layer"]
-    got = set()
+    expected = {(r.question_id, int(r.sample_idx), j) for r in answers.itertuples(index=False)
+                for j in range(int(r.answer_token_start), int(r.answer_token_end))}
     full = list(range(1, num_layers + 1))
-    for key, ls in per_token:
+    got = set()
+    for key, ls in layers.groupby(TOKEN_KEY)["layer"]:
         key = (key[0], int(key[1]), int(key[2]))
         got.add(key)
         if sorted(ls.tolist()) != full:
@@ -122,6 +168,25 @@ def check_layers(answers: pd.DataFrame, layers: pd.DataFrame, num_layers: int) -
     fails += [f"{k} has no token_layers rows" for k in sorted(expected - got)]
     fails += [f"{k} has rows but is outside the answer span" for k in sorted(got - expected)]
     return _result("layers", len(expected), fails)
+
+
+def check_values(layers: pd.DataFrame, vocab_size: int | None = None) -> dict:
+    fails = []
+    for col in PROBS + ENTROPIES:
+        v = layers[col].to_numpy(dtype=float)
+        if not np.isfinite(v).all():
+            fails.append(f"{col}: {int((~np.isfinite(v)).sum())} non-finite values")
+            continue
+        hi = 1 + PROB_TOL if col in PROBS else (math.log(vocab_size) + ENTROPY_TOL if vocab_size else math.inf)
+        lo = -PROB_TOL if col in PROBS else -ENTROPY_TOL
+        out = (v < lo) | (v > hi)
+        if out.any():
+            fails.append(f"{col}: {int(out.sum())} values outside [{lo:g}, {hi:g}], e.g. {v[out][0]:g}")
+    # p_top is the largest probability at a layer
+    over = (layers.p_final_token > layers.p_top + PROB_TOL) | (layers.p_gen_token > layers.p_top + PROB_TOL)
+    if over.any():
+        fails.append(f"{int(over.sum())} rows give a token more probability than p_top")
+    return _result("values", len(layers), fails)
 
 
 def trajectory(layers: pd.DataFrame, question_id: str, sample_idx: int, token_idx: int) -> pd.DataFrame:
@@ -132,31 +197,32 @@ def trajectory(layers: pd.DataFrame, question_id: str, sample_idx: int, token_id
 
 
 def check_trace(layers: pd.DataFrame, seed: int = 0) -> dict:
-    """Shuffle all rows, rebuild every trajectory by sorting on the key, compare to the original order."""
+    """Reader contract: sorting shuffled rows by key rebuilds the ordered trajectories.
+
+    With unique keys (checked in schema) this holds by construction. It documents how the
+    detector must read the file. It cannot see mislabelled layers. check_recompute can.
+    """
     if layers.empty:
         return _result("trace", 0, [])
     ordered = layers.sort_values(LAYER_KEY).reset_index(drop=True)
-    shuffled = layers.sample(frac=1.0, random_state=seed)
-    rebuilt = shuffled.sort_values(LAYER_KEY).reset_index(drop=True)
-    fails = []
-    for col in TRACE_VALUES + ["gen_token_id", "final_top_token_id"]:
-        a, b = ordered[col].to_numpy(), rebuilt[col].to_numpy()
-        if not np.array_equal(a, b):
-            fails.append(f"{col} differs after shuffling")
-    n_traces = ordered.groupby(["question_id", "sample_idx", "answer_token_index"]).ngroups
-    return _result("trace", n_traces, fails)
+    rebuilt = layers.sample(frac=1.0, random_state=seed).sort_values(LAYER_KEY).reset_index(drop=True)
+    fails = [f"{c} differs after shuffling" for c in TRACE_VALUES
+             if not np.array_equal(ordered[c].to_numpy(), rebuilt[c].to_numpy(), equal_nan=ordered[c].dtype.kind == "f")]
+    return _result("trace", ordered.groupby(TOKEN_KEY).ngroups, fails)
 
 
 def check_tokens(answers: pd.DataFrame, layers: pd.DataFrame, num_layers: int) -> dict:
     fails = []
     gen = {(r.question_id, int(r.sample_idx)): [int(t) for t in r.gen_token_ids] for r in answers.itertuples(index=False)}
-    for r in layers[["question_id", "sample_idx", "answer_token_index", "gen_token_id"]].drop_duplicates().itertuples(index=False):
+    for r in layers[[*TOKEN_KEY, "gen_token_id"]].drop_duplicates().itertuples(index=False):
         ids = gen.get((r.question_id, int(r.sample_idx)))
         if ids is None or not (0 <= r.answer_token_index < len(ids)) or ids[r.answer_token_index] != r.gen_token_id:
-            fails.append(f"{r.question_id}/{r.sample_idx} token {r.answer_token_index}: gen_token_id {r.gen_token_id} not in gen_token_ids")
+            fails.append(f"{_key(r)} token {r.answer_token_index}: gen_token_id {r.gen_token_id} not in gen_token_ids")
+    if layers.groupby(TOKEN_KEY)["final_top_token_id"].nunique().gt(1).any():
+        fails.append("final_top_token_id changes across layers of one token")
     last = layers[layers.layer == num_layers]
     bad = last[last.top_token_id != last.final_top_token_id]
-    fails += [f"{r.question_id}/{r.sample_idx} token {r.answer_token_index}: last layer top differs from final_top_token_id"
+    fails += [f"{_key(r)} token {r.answer_token_index}: last layer top differs from final_top_token_id"
               for r in bad.itertuples(index=False)]
     if not np.allclose(last.p_top.to_numpy(), last.p_final_token.to_numpy(), atol=1e-6):
         fails.append("last layer p_top differs from p_final_token")
@@ -164,46 +230,93 @@ def check_tokens(answers: pd.DataFrame, layers: pd.DataFrame, num_layers: int) -
 
 
 def check_first_content(answers: pd.DataFrame, tokenizer=None) -> dict:
-    """The first content token is inside the span, and (with a tokenizer) holds the first answer word's first letter."""
+    """First content token is inside the span, and (with a tokenizer) holds the character the
+    cache defines as the start of the answer (ddk.cache.first_content_char)."""
+    from ddk.cache import first_content_char, token_char_offsets
+
     fails = []
-    ok = answers[answers.trace_status == "ok"]
-    for r in ok.itertuples(index=False):
+    for r in answers[answers.trace_status == "ok"].itertuples(index=False):
         k = r.first_content_token_idx
-        if pd.isna(k) or not (r.answer_token_start <= k < r.answer_token_end):
-            fails.append(f"{r.question_id}/{r.sample_idx}: first content token {k} outside [{r.answer_token_start}, {r.answer_token_end})")
+        if _missing(k) or not (r.answer_token_start <= k < r.answer_token_end):
+            fails.append(f"{_key(r)}: first content token {k} outside [{r.answer_token_start}, {r.answer_token_end})")
             continue
         if tokenizer is not None:
-            # Characters this token completes in the decoded output (a multibyte letter can span tokens)
-            from ddk.cache import token_char_offsets
-
             ids = [int(t) for t in r.gen_token_ids]
+            text = tokenizer.decode(ids, skip_special_tokens=True)
             a, b = token_char_offsets(tokenizer, ids)[int(k)]
-            piece = tokenizer.decode(ids, skip_special_tokens=True)[a:b]
-            words = [w for w in r.raw_output[r.answer_char_start:r.answer_char_end].split() if normalize(w)]
-            first = next((c for c in words[0] if c.isalnum()), None) if words else None
-            if first is None or first not in piece:
-                fails.append(f"{r.question_id}/{r.sample_idx}: token {k} is {piece!r}, first answer word {words[:1]}")
-    others = answers[answers.trace_status != "ok"]
-    fails += [f"{r.question_id}/{r.sample_idx}: {r.trace_status} but has a first content token"
-              for r in others.itertuples(index=False) if not pd.isna(r.first_content_token_idx)]
+            c = first_content_char(text, int(r.answer_char_start), int(r.answer_char_end))
+            if c is None or not (a <= c < b):
+                fails.append(f"{_key(r)}: token {k} covers {text[a:b]!r}, answer starts at {text[c:c + 1] if c is not None else None!r}")
+    fails += [f"{_key(r)}: {r.trace_status} but has a first content token"
+              for r in answers[answers.trace_status != "ok"].itertuples(index=False) if not _missing(r.first_content_token_idx)]
+    fails += [f"{_key(r)}: empty_answer but span is not empty"
+              for r in answers[answers.trace_status == "empty_answer"].itertuples(index=False)
+              if r.answer_token_end > r.answer_token_start]
     return _result("first", len(answers), fails)
 
 
 def check_spans(answers: pd.DataFrame, tokenizer) -> dict:
-    """Recompute span columns from the stored tokens and character span."""
+    """Recompute span columns from the stored tokens and character span.
+
+    This re-runs the code that wrote them, so it catches damaged files or a changed
+    tokenizer, not a bug in that code.
+    """
     from ddk.cache import answer_span
 
     fails = []
     for row in answers.to_dict("records"):
         span = answer_span(tokenizer, row)
-        for f in SPAN_FIELDS:
-            if not _same(getattr(span, f), row[f]):
-                fails.append(f"{row['question_id']}/{row['sample_idx']} {f}: stored {row[f]!r}, recomputed {getattr(span, f)!r}")
-                break
+        bad = next((f for f in SPAN_FIELDS if not _same(getattr(span, f), row[f])), None)
+        if bad:
+            fails.append(f"{row['question_id']}/{row['sample_idx']} {bad}: stored {row[bad]!r}, recomputed {getattr(span, bad)!r}")
     return _result("spans", len(answers), fails)
 
 
-def check_run(run_dir: str | Path, tokenizer=None, seed: int = 0) -> dict:
+# --- model-backed check ---------------------------------------------------------------
+
+RECOMPUTE_ATOL = {"p_top": 0.02, "p_final_token": 0.02, "p_gen_token": 0.02,
+                  "entropy_resid": 0.05, "entropy_attn": 0.05, "entropy_mlp": 0.05}
+RECOMPUTE_MIN_TOP_AGREEMENT = 0.95
+
+
+def check_recompute(answers: pd.DataFrame, layers: pd.DataFrame, lm, lens, n: int = 5, seed: int = 0) -> dict:
+    """Re-run the cache forward pass for n sampled answers and compare every stored value.
+
+    Catches values stored under the wrong layer or token, which no file check can see.
+    Tolerances allow a different device than the run used (fp16 differences). Top tokens may
+    differ only at near-ties.
+    """
+    from ddk.cache import AnswerSpan, cache_answer
+
+    ok = answers[answers.trace_status == "ok"]
+    sample = ok.sample(n=min(n, len(ok)), random_state=seed)
+    fails, agree, total = [], 0, 0
+    for row in sample.to_dict("records"):
+        span = AnswerSpan(int(row["answer_token_start"]), int(row["answer_token_end"]),
+                          int(row["first_content_token_idx"]), row["mean_answer_logprob"], row["trace_status"])
+        fresh = pd.DataFrame(cache_answer(lm, lens, row, span).rows).sort_values(TOKEN_KEY[2:] + ["layer"]).reset_index(drop=True)
+        stored = layers[(layers.question_id == row["question_id"]) & (layers.sample_idx == row["sample_idx"])]
+        stored = stored.sort_values(["answer_token_index", "layer"]).reset_index(drop=True)
+        name = f"{row['question_id']}/{row['sample_idx']}"
+        if len(fresh) != len(stored) or not (fresh[["answer_token_index", "layer"]].to_numpy() == stored[["answer_token_index", "layer"]].to_numpy()).all():
+            fails.append(f"{name}: recomputed rows do not match the stored keys")
+            continue
+        for col, tol in RECOMPUTE_ATOL.items():
+            diff = np.abs(fresh[col].to_numpy(dtype=float) - stored[col].to_numpy(dtype=float))
+            if not (diff <= tol).all():
+                i = int(np.argmax(diff))
+                fails.append(f"{name} {col}: max diff {diff[i]:.3g} at token {stored.answer_token_index[i]} layer {stored.layer[i]}")
+        agree += int((fresh.top_token_id.to_numpy() == stored.top_token_id.to_numpy()).sum())
+        total += len(fresh)
+    if total and agree / total < RECOMPUTE_MIN_TOP_AGREEMENT:
+        fails.append(f"top token agrees on {agree}/{total} rows")
+    return _result("recompute", len(sample), fails)
+
+
+# --- run and pair -------------------------------------------------------------------------
+
+def check_run(run_dir: str | Path, tokenizer=None, seed: int = 0, splits_file: str | Path | None = "data/splits.csv",
+              lm=None, lens=None, recompute: int = 0) -> dict:
     run = Path(run_dir)
     man = json.loads((run / "manifest.json").read_text())
     answers = pd.read_parquet(run / "answers.parquet")
@@ -213,40 +326,61 @@ def check_run(run_dir: str | Path, tokenizer=None, seed: int = 0) -> dict:
         L = int(man.get("num_layers") or layers["layer"].max())
         results += [
             check_manifest(man, answers, layers),
+            check_coverage(man, answers, splits_file),
             check_regrade(answers),
             check_layers(answers, layers, L),
+            check_values(layers, len(tokenizer) if tokenizer is not None else None),
             check_trace(layers, seed),
             check_tokens(answers, layers, L),
             check_first_content(answers, tokenizer),
         ]
         if tokenizer is not None:
             results.append(check_spans(answers, tokenizer))
+        if lm is not None and recompute > 0:
+            results.append(check_recompute(answers, layers, lm, lens, recompute, seed))
     return {
         "run_id": man.get("run_id"),
         "lens": man.get("lens"),
         "answers": len(answers),
         "token_layers": len(layers),
         "tokenizer_checks": tokenizer is not None,
+        "recomputed": recompute if lm is not None else 0,
         "passed": all(r["passed"] for r in results),
         "checks": results,
     }
 
 
+def _environment(man: dict) -> dict:
+    sessions = man.get("sessions") or [{"device": man.get("device"), "platform": man.get("platform")}]
+    return {"batch_size": man.get("batch_size"), "precision": man.get("precision"), "seed": man.get("seed"),
+            "decoding": man.get("decoding"),
+            "devices": sorted({str(s.get("device")) for s in sessions}),
+            "platforms": sorted({str(s.get("platform")) for s in sessions})}
+
+
 def check_pair(logit_dir: str | Path, tuned_dir: str | Path) -> dict:
     """A tuned-lens run and its logit-lens run share generation: answers equal, last layer equal.
 
-    Below the last layer only the residual-stream columns may differ, and the attn and mlp
-    entropies (always logit lens) must match.
+    That holds only on the same device type, batch size, precision and decoding, so those are
+    compared first and reported. Below the last layer only the residual-stream columns may
+    differ, and the attn and mlp entropies (always logit lens) must match.
     """
-    a = pd.read_parquet(Path(logit_dir) / "answers.parquet").drop(columns="run_id")
-    b = pd.read_parquet(Path(tuned_dir) / "answers.parquet").drop(columns="run_id")
+    logit_dir, tuned_dir = Path(logit_dir), Path(tuned_dir)
     fails = []
-    try:
-        pd.testing.assert_frame_equal(a, b)
-    except AssertionError as e:
-        fails.append(f"answers differ: {str(e).splitlines()[0]}")
-    la = pd.read_parquet(Path(logit_dir) / "token_layers.parquet").sort_values(LAYER_KEY[1:]).reset_index(drop=True)
-    lb = pd.read_parquet(Path(tuned_dir) / "token_layers.parquet").sort_values(LAYER_KEY[1:]).reset_index(drop=True)
+    env = [_environment(json.loads((d / "manifest.json").read_text())) for d in (logit_dir, tuned_dir)]
+    fails += [f"{k} differs: logit {env[0][k]!r}, tuned {env[1][k]!r}" for k in env[0] if env[0][k] != env[1][k]]
+    a = pd.read_parquet(logit_dir / "answers.parquet").drop(columns="run_id")
+    b = pd.read_parquet(tuned_dir / "answers.parquet").drop(columns="run_id")
+    if len(a) != len(b) or not a[["question_id", "sample_idx"]].equals(b[["question_id", "sample_idx"]]):
+        fails.append("answer rows differ in number or order")
+    else:
+        diff = [c for c in a.columns if c in b and not a[c].astype(str).equals(b[c].astype(str))]
+        if diff:
+            col = diff[0]
+            i = int(np.flatnonzero(a[col].astype(str).to_numpy() != b[col].astype(str).to_numpy())[0])
+            fails.append(f"answers differ in {diff}, first at {a.question_id[i]}: {a[col][i]!r} vs {b[col][i]!r}")
+    la = pd.read_parquet(logit_dir / "token_layers.parquet").sort_values(LAYER_KEY[1:]).reset_index(drop=True)
+    lb = pd.read_parquet(tuned_dir / "token_layers.parquet").sort_values(LAYER_KEY[1:]).reset_index(drop=True)
     if len(la) != len(lb) or not la[LAYER_KEY[1:]].equals(lb[LAYER_KEY[1:]]):
         fails.append("token_layers keys differ")
     else:

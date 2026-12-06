@@ -8,11 +8,11 @@ import pytest
 from ddk.handoff import check_pair, check_run
 
 ROOT = Path(os.environ.get("DDK_RUNS", Path(__file__).resolve().parents[1] / "outputs"))
-RUNS = sorted(p.parent for p in ROOT.glob("*/handoff_check.json")) if ROOT.exists() else []
+RUNS = sorted(p.parent for p in ROOT.glob("*/token_layers.parquet") if (p.parent / "manifest.json").exists()) if ROOT.exists() else []
 
 
 @pytest.mark.slow
-@pytest.mark.skipif(not RUNS, reason="no checked run directories")
+@pytest.mark.skipif(not RUNS, reason="no finished run directories")
 @pytest.mark.parametrize("run_dir", RUNS, ids=[p.name for p in RUNS])
 def test_real_run_passes_handoff(run_dir):
     from ddk.models import load_tokenizer
