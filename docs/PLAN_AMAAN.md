@@ -74,6 +74,8 @@ python scripts/build_features.py --run-dir <run>_tuned --entropy-run-dir <run>
 
 The build checks that both runs share the model, revision, precision, split, seed and layer count, and that every (question, sample) has the same generated tokens, answer span and grade.
 A tuned-lens run without its logit-lens run is refused. `features_meta.json` records `entropy_lens` and `entropy_source`.
+This changed what `ent_resid_*` means for a tuned run, so the feature schema is now 2 and a detector frozen on schema 1 features refuses them.
+Adit's `scripts/check_handoff.py` also checks each logit and tuned pair (device, batch size, attention and MLP entropies), so run it on the Drive outputs first.
 
 The mean answer-token log prob is recomputed from `token_logprobs` over the answer span and checked against `mean_answer_logprob` in the cache. A mismatch stops the build.
 
@@ -85,16 +87,23 @@ Pilot records feed the pilot gate. They are not mixed with the full fit and val 
 On the 200-question pilot, per model:
 
 ```bash
+# logit lens only
 python scripts/build_features.py --run-dir <pilot_run>
 python scripts/pilot_report.py --run-dir <pilot_run> --out-dir <report_dir>
+
+# tuned lens, the plan's main path, with entropies from the logit-lens run
+python scripts/build_features.py --run-dir <pilot_run>_tuned --entropy-run-dir <pilot_run>
+python scripts/pilot_report.py --run-dir <pilot_run>_tuned --out-dir <report_dir>
 ```
+
+The report refuses features that are not from a pilot run or hold any record outside fit and val, before writing anything.
 
 The report writes:
 
 - `pilot_summary.json`: answers per split with wrong counts, records per variant, whether every variant has one record per answer, and status counts.
-- `d_histogram.csv` and `d_histogram.pdf`: counts of each depth d = k / L for correct and wrong answers, one panel per variant, records with status `ok` only. The figure shows the share within each class and the legend gives each class's N.
+- `d_histogram.csv` and `d_histogram.pdf`: counts of each depth d = k / L for correct and wrong answers, one panel each for `first_content` and `last_token`, records with status `ok` only. The aggregate variant's d is a mean over tokens, not a whole number of layers, so it has no panel. The figure shows the share within each class and the legend gives each class's N.
 - `pilot_auroc.csv`: every candidate fitted on the pilot's fit questions and scored on its val questions, plus the unfitted confidence and log prob baselines on the same validation answers.
-- `pilot_cases.csv`: the most confident wrong answers and the latest-settling correct answers, with the question and extracted answer, to inspect with Adit.
+- `pilot_cases.csv`: the most confident wrong answers and the latest-settling correct answers, with the question and extracted answer, to inspect with Adit. The text is joined on question and sample, so a tuned run's features pick up the text from either run, and a case with no answer row stops the report.
 
 About half the pilot questions are fit and half are val, so the AUROC table is a sanity check and selects nothing. A weak pilot result is still a valid result.
 

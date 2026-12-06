@@ -14,7 +14,8 @@ from ddk.config import CACHE_SCHEMA_VERSION
 from ddk.features import VARIANTS, build_feature_table, status_counts
 from ddk.run import git_state, sha256_file
 
-FEATURE_SCHEMA_VERSION = 1
+# 2: for a tuned run, ent_resid_* comes from the paired logit-lens run
+FEATURE_SCHEMA_VERSION = 2
 SPLITS_CSV = Path(__file__).resolve().parents[1] / "data" / "splits.csv"
 SOURCE_FIELDS = (
     "run_id", "model_name", "model_revision", "tokenizer_revision", "precision", "split",
