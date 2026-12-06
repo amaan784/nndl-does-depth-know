@@ -50,6 +50,22 @@ def test_trajectory_from_tuned_run_and_entropy_from_logit_run(tmp_path):
     assert meta["entropy_source"] == {"run_id": "run", "lens": "logit"}
 
 
+def test_depth_and_flips_come_from_the_tuned_run(tmp_path):
+    tuned, logit = paired_runs(tmp_path)
+    layers = pd.read_parquet(tuned / "token_layers.parquet")
+    ex01 = layers["question_id"] == "ex01"
+    # in the tuned run ex01 already agrees with the final token at layer 1
+    layers.loc[ex01, "top_token_id"] = layers.loc[ex01, "final_top_token_id"]
+    layers.to_parquet(tuned / "token_layers.parquet", index=False)
+    tuned_table, _ = build_run_features(tuned, entropy_run_dir=logit)
+    logit_table, _ = build_run_features(logit)
+    tuned_ex01 = tuned_table[(tuned_table["question_id"] == "ex01") & (tuned_table["variant"] == "first_content")]
+    logit_ex01 = logit_table[(logit_table["question_id"] == "ex01") & (logit_table["variant"] == "first_content")]
+    assert tuned_ex01["d"].iloc[0] == pytest.approx(1 / 3)
+    assert tuned_ex01["f"].iloc[0] == 0
+    assert logit_ex01["f"].iloc[0] == 1
+
+
 def test_logit_run_alone_needs_no_entropy_run(tmp_path):
     logit = write_run(tmp_path / "run", "logit", "run")
     table, meta = build_run_features(logit)

@@ -102,10 +102,35 @@ def test_run_features_are_written_with_their_source(tmp_path):
     meta = write_run_features(tmp_path, tmp_path / "features")
     table = pd.read_parquet(tmp_path / "features" / "features.parquet")
     assert len(table) == meta["records"] == 6
+    # a key type lost in the parquet round trip would turn every record into missing rows
+    assert set(table["status"]) == {"ok"}
     assert meta["source"]["model_revision"] == "0" * 40
     assert meta["source"]["lens"] == "logit"
+    assert meta["source"]["lens_sha256"] is None
+    assert "dataset_revision" in meta["missing_source_fields"]
     saved = json.loads((tmp_path / "features" / "features_meta.json").read_text())
     assert saved["status_counts"] == meta["status_counts"]
+
+
+def test_dataset_revision_and_lens_checkpoint_are_recorded(tmp_path):
+    lens_meta = {"translators_sha256": "ab" * 32, "path": "lens/qwen"}
+    # a tuned run needs its logit run, so the checkpoint copy is shown on a single run
+    make_run_dir(tmp_path, dataset_revision="rev1", tokenizer_revision="0" * 40,
+                 splits_file_sha256="cd" * 32, lens_meta=lens_meta)
+    meta = write_run_features(tmp_path, tmp_path / "features")
+    assert meta["source"]["dataset_revision"] == "rev1"
+    assert meta["source"]["lens_sha256"] == "ab" * 32
+    assert meta["missing_source_fields"] == []
+
+
+@pytest.mark.parametrize("frame,column", [("token_layers", "lens"), ("answers", "run_id")])
+def test_rows_that_disagree_with_the_manifest_are_refused(tmp_path, frame, column):
+    make_run_dir(tmp_path)
+    rows = pd.read_parquet(tmp_path / f"{frame}.parquet")
+    rows[column] = "other"
+    rows.to_parquet(tmp_path / f"{frame}.parquet", index=False)
+    with pytest.raises(ValueError, match="the manifest says"):
+        write_run_features(tmp_path)
 
 
 def test_run_without_a_cache_is_refused(tmp_path):
@@ -141,6 +166,14 @@ def test_pilot_question_missing_from_the_pilot_list_is_refused(tmp_path):
     splits_csv = write_splits(tmp_path / "splits.csv", [("ex01", "fit", "validation", 1),
                                                          ("ex03", "test", "validation", 0)])
     with pytest.raises(ValueError, match="not flagged as pilot"):
+        write_run_features(tmp_path, splits_csv=splits_csv)
+
+
+def test_pilot_splits_from_another_split_file_are_refused(tmp_path):
+    make_run_dir(tmp_path, split="pilot", splits_file_sha256="0" * 64)
+    splits_csv = write_splits(tmp_path / "splits.csv", [("ex01", "fit", "validation", 1),
+                                                         ("ex03", "val", "validation", 1)])
+    with pytest.raises(ValueError, match="differs from the splits file"):
         write_run_features(tmp_path, splits_csv=splits_csv)
 
 

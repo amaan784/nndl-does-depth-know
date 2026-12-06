@@ -30,6 +30,18 @@ def test_matches_sklearn_on_the_same_objective():
     assert bias == pytest.approx(reference.intercept_[0], abs=1e-5)
 
 
+def test_returned_weights_zero_the_penalized_gradient():
+    # runs without scikit-learn, which is not in the requirements
+    rng = np.random.default_rng(3)
+    features = rng.normal(size=(200, 3))
+    errors = (features[:, 1] + rng.normal(size=200) > 0).astype(float)
+    weights, bias, _ = fit_logistic(features, errors, l2=1.5)
+    residual = 1.0 / (1.0 + np.exp(-(features @ weights + bias))) - errors
+    gradient = features.T @ residual + 1.5 * weights
+    assert np.abs(gradient).max() < 1e-6
+    assert abs(residual.sum()) < 1e-6
+
+
 def test_separable_data_still_converges():
     features = np.array([[0.0], [1.0], [2.0], [3.0]])
     errors = np.array([0.0, 0.0, 1.0, 1.0])
@@ -51,6 +63,21 @@ def test_detector_ranks_errors_higher_on_validation():
     # d rises for wrong answers in the fixture, so its weight must be positive
     assert detector.weights[0] > 0
     assert auroc(detector.risk(val_table), val_table["correct_strict"]) > 0.8
+
+
+def test_pilot_rows_next_to_a_full_run_are_refused():
+    table = synthetic_table("fit", 30, seed=1, variants=("first_content",))
+    doubled = pd.concat([table, table.assign(run_id="pilot-run")], ignore_index=True)
+    with pytest.raises(ValueError, match="repeat a question"):
+        fit_detector(doubled, ["d"])
+
+
+def test_validation_with_several_samples_per_question_is_refused():
+    fit_table = synthetic_table("fit", 40, seed=1)
+    val_table = synthetic_table("val", 40, seed=2)
+    sampled = pd.concat([val_table, val_table.assign(sample_idx=1)], ignore_index=True)
+    with pytest.raises(ValueError, match="repeat a question"):
+        compare_on_validation(fit_table, sampled, {"d": ["d"]}, ["first_content", "last_token"])
 
 
 def test_test_rows_never_reach_a_fit():

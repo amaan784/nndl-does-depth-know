@@ -11,6 +11,7 @@ import pandas as pd
 
 from ddk.baselines import baseline_risk, candidate_feature_sets
 from ddk.bootstrap import paired_bootstrap
+from ddk.config import CACHE_SCHEMA_VERSION
 from ddk.detector import compare_on_validation, select_best
 from ddk.feature_run import write_run_features
 from ddk.metrics import auroc
@@ -47,7 +48,7 @@ def write_cached_run(run_dir, split, count, seed):
     answer_table.to_parquet(run_dir / "answers.parquet", index=False)
     pd.concat(layers, ignore_index=True).to_parquet(run_dir / "token_layers.parquet", index=False)
     manifest = {"run_id": run_id, "model_name": "tiny", "model_revision": "0" * 40, "precision": "fp16",
-                "split": split, "seed": seed, "lens": "logit", "cache_schema_version": 1,
+                "split": split, "seed": seed, "lens": "logit", "cache_schema_version": CACHE_SCHEMA_VERSION,
                 "num_layers": NUM_LAYERS}
     (run_dir / "manifest.json").write_text(json.dumps(manifest))
 

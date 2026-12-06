@@ -56,7 +56,9 @@ For a single-token answer the three records are identical. Validation picks the 
 
 A record that cannot be built keeps its row with a `status` and NaN features, so no question disappears silently.
 Statuses: `ok`, `empty_answer`, `no_content_token` (first_content only), `missing_token_rows`, `missing_layers`, `duplicate_layers`, `non_finite`, `final_top_mismatch`.
-`features_meta.json` stores the counts per variant and status, plus the source run, model revision, lens and cache schema version.
+`features_meta.json` stores the counts per variant and status, plus the source run, model and tokenizer revision, precision, seed, lens, cache schema version, dataset revision, splits file hash and, for a tuned lens, the checkpoint's sha256. Fields the manifest leaves empty are listed under `missing_source_fields`.
+The build refuses rows whose run ID or lens differs from the manifest.
+`mean_logprob` is filled for every non-empty answer, so the log prob baseline is scored only on records with status `ok`, the same answers as every other feature set.
 
 ## Running
 
@@ -75,26 +77,36 @@ python scripts/build_features.py --run-dir <run>_tuned --entropy-run-dir <run>
 
 The build checks that both runs share the model, revision, precision, split, seed and layer count, and that every (question, sample) has the same generated tokens, answer span and grade.
 A tuned-lens run without its logit-lens run is refused. `features_meta.json` records `entropy_lens` and `entropy_source`.
+This changed what `ent_resid_*` means for a tuned run, so the feature schema is now 2 and a detector frozen on schema 1 features refuses them.
+Adit's `scripts/check_handoff.py` also checks each logit and tuned pair (device, batch size, attention and MLP entropies), so run it on the Drive outputs first.
 
 The mean answer-token log prob is recomputed from `token_logprobs` over the answer span and checked against `mean_answer_logprob` in the cache. A mismatch stops the build.
 
-A pilot run labels every row `pilot`. The build looks up each question's real split (fit or val) from the pilot flags in `data/splits.csv` and records `split_source` in `features_meta.json`, so pilot records can go straight into fitting and validation.
+A pilot run labels every row `pilot`. The build looks up each question's real split (fit or val) from the pilot flags in `data/splits.csv`, after checking the file's hash against the run's, and records `split_source` in `features_meta.json`.
+Pilot records feed the pilot gate. They are not mixed with the full fit and val runs, which already hold the same questions.
 
 ## Pilot gate
 
 On the 200-question pilot, per model:
 
 ```bash
+# logit lens only
 python scripts/build_features.py --run-dir <pilot_run>
 python scripts/pilot_report.py --run-dir <pilot_run> --out-dir <report_dir>
+
+# tuned lens, the plan's main path, with entropies from the logit-lens run
+python scripts/build_features.py --run-dir <pilot_run>_tuned --entropy-run-dir <pilot_run>
+python scripts/pilot_report.py --run-dir <pilot_run>_tuned --out-dir <report_dir>
 ```
+
+The report refuses features that are not from a pilot run or hold any record outside fit and val, before writing anything.
 
 The report writes:
 
 - `pilot_summary.json`: answers per split with wrong counts, records per variant, whether every variant has one record per answer, and status counts.
-- `d_histogram.csv` and `d_histogram.pdf`: counts of each depth d = k / L for correct and wrong answers, one panel per variant, records with status `ok` only. The figure shows the share within each class and the legend gives each class's N.
+- `d_histogram.csv` and `d_histogram.pdf`: counts of each depth d = k / L for correct and wrong answers, one panel each for `first_content` and `last_token`, records with status `ok` only. The aggregate variant's d is a mean over tokens, not a whole number of layers, so it has no panel. The figure shows the share within each class and the legend gives each class's N.
 - `pilot_auroc.csv`: every candidate fitted on the pilot's fit questions and scored on its val questions, plus the unfitted confidence and log prob baselines on the same validation answers.
-- `pilot_cases.csv`: the most confident wrong answers and the latest-settling correct answers, with the question and extracted answer, to inspect with Adit.
+- `pilot_cases.csv`: the most confident wrong answers and the latest-settling correct answers, with the question and extracted answer, to inspect with Adit. The text is joined on question and sample, so a tuned run's features pick up the text from either run, and a case with no answer row stops the report.
 
 About half the pilot questions are fit and half are val, so the AUROC table is a sanity check and selects nothing. A weak pilot result is still a valid result.
 
@@ -126,18 +138,21 @@ The plan's scorer example (risks 0.10, 0.20, 0.80 for correct, wrong, correct) g
 
 ## Detector and selection
 
-- `ddk/detector.py` fits an L2 logistic regression with Newton steps on log loss plus `l2 / 2` times the squared weights. The bias is not penalized. This is the same objective as scikit-learn with `C = 1 / l2`, and a test checks the coefficients agree.
+- `ddk/detector.py` fits an L2 logistic regression with Newton steps on log loss plus `l2 / 2` times the squared weights. The bias is not penalized. This is the same objective as scikit-learn with `C = 1 / l2`. A test checks the penalized gradient is zero at the returned weights, and another compares the coefficients with scikit-learn when it is installed.
 - Scaling is learned from the fit records only. A constant column is left unscaled.
 - Fitting refuses any record whose split is not `fit`, and the validation comparison refuses any record whose split is not `val`. Test IDs cannot reach a fit or a selection.
+- Fitting and validation also refuse a question that appears twice within a variant, for example pilot records next to the full run or a sampled run.
 - Candidates are every (variant, feature set) pair from `candidate_feature_sets`, plus d, f and r added to each variant's best published readout. All candidates are scored on the answers that are `ok` under every variant, so they share one denominator.
 - Selection rule, recorded before selecting and saved with the result: highest validation AUROC, ties within 1e-9 go to fewer feature columns, then variant name, then feature set name.
 
 ## Freeze and score
 
-`ddk/scorer.py` writes `frozen_config.yaml` with the model and lens it belongs to, the variant, the ordered columns, scaling, coefficients, label column, positive class, selection rule, seed and the full validation table. Freezing refuses fit and val features from different models or lenses.
+`ddk/scorer.py` writes `frozen_config.yaml` with the model and lens it belongs to, the feature schema version, the variant, the ordered columns, scaling, coefficients, label column, positive class, the selection rule that was applied, the full validation table, and the fit and val runs' source fields (run ID, seed, precision, revisions, cache schema). `seed` is the held-out bootstrap seed, since fitting is deterministic.
+Freezing refuses fit and val features from different models, lenses or feature schemas, a selection that is not the rule's winner, and a detector whose columns do not match the selected set.
 
 ```bash
 python scripts/score.py --frozen frozen_config.yaml --features-dir <run_dir> --out heldout_scores.parquet
 ```
 
-Scoring refuses features from another model revision, lens or layer count. Records that are not `ok` keep their status and get no risk.
+Scoring refuses features from another model revision, lens, layer count or feature schema. Records that are not `ok` keep their status and get no risk.
+Validation scored every candidate on answers that are `ok` under every variant. Held-out scoring keeps every `ok` record of the frozen variant, so its N can be larger than the validation N.

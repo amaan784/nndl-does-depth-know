@@ -12,19 +12,46 @@ import pandas as pd
 from ddk.baselines import add_logprob_feature
 from ddk.config import CACHE_SCHEMA_VERSION
 from ddk.features import VARIANTS, build_feature_table, status_counts
-from ddk.run import git_state
+from ddk.run import git_state, sha256_file
 
-FEATURE_SCHEMA_VERSION = 1
+# 2: for a tuned run, ent_resid_* comes from the paired logit-lens run
+FEATURE_SCHEMA_VERSION = 2
 SPLITS_CSV = Path(__file__).resolve().parents[1] / "data" / "splits.csv"
 SOURCE_FIELDS = (
     "run_id", "model_name", "model_revision", "tokenizer_revision", "precision", "split",
-    "seed", "lens", "cache_schema_version", "num_layers",
+    "seed", "lens", "cache_schema_version", "num_layers", "dataset_revision", "splits_file_sha256",
 )
 # plan item 6: trajectories may use the tuned lens, entropies always use the logit lens
 ENTROPY_LENS = "logit"
 PAIRED_RUN_FIELDS = ("model_name", "model_revision", "precision", "split", "seed", "num_layers")
 PAIRED_ANSWER_COLUMNS = ("gen_token_ids", "answer_token_start", "answer_token_end", "correct_strict")
 LAYER_KEY = ["question_id", "sample_idx", "answer_token_index", "layer"]
+
+
+def check_run_labels(run: Path, manifest: dict, answers: pd.DataFrame, token_layers: pd.DataFrame) -> None:
+    """rows must carry the run id and lens their manifest names"""
+    expected = {"run_id": manifest.get("run_id"), "lens": manifest.get("lens")}
+    for name, frame in (("answers", answers), ("token_layers", token_layers)):
+        for column, value in expected.items():
+            if column not in frame.columns:
+                continue
+            found = sorted(set(frame[column].tolist()))
+            if found != [value]:
+                raise ValueError(f"{run} {name} has {column} {found}, the manifest says {value!r}")
+
+
+def run_source(manifest: dict) -> tuple[dict, list]:
+    """the manifest fields that identify a run, and the ones it left empty"""
+    source = {}
+    missing = []
+    for name in SOURCE_FIELDS:
+        source[name] = manifest.get(name)
+        if source[name] is None:
+            missing.append(name)
+    # the lens name alone does not say which tuned-lens checkpoint was used
+    lens_meta = manifest.get("lens_meta") or {}
+    source["lens_sha256"] = lens_meta.get("translators_sha256")
+    return source, missing
 
 
 def resolve_pilot_splits(table: pd.DataFrame, splits: pd.DataFrame) -> pd.DataFrame:
@@ -116,12 +143,15 @@ def build_run_features(run_dir: str | Path, splits_csv: str | Path = SPLITS_CSV,
     manifest = read_manifest(run)
     answers = pd.read_parquet(run / "answers.parquet")
     token_layers = pd.read_parquet(run / "token_layers.parquet")
+    check_run_labels(run, manifest, answers, token_layers)
     entropy_source = None
     if entropy_run_dir is not None:
         entropy_run = Path(entropy_run_dir)
         entropy_manifest = read_manifest(entropy_run)
-        check_paired_runs(manifest, answers, entropy_manifest, pd.read_parquet(entropy_run / "answers.parquet"))
+        entropy_answers = pd.read_parquet(entropy_run / "answers.parquet")
         entropy_layers = pd.read_parquet(entropy_run / "token_layers.parquet")
+        check_run_labels(entropy_run, entropy_manifest, entropy_answers, entropy_layers)
+        check_paired_runs(manifest, answers, entropy_manifest, entropy_answers)
         token_layers = swap_in_logit_entropy(token_layers, entropy_layers)
         entropy_source = {"run_id": entropy_manifest.get("run_id"), "lens": entropy_manifest["lens"]}
     elif manifest["lens"] != ENTROPY_LENS:
@@ -132,15 +162,16 @@ def build_run_features(run_dir: str | Path, splits_csv: str | Path = SPLITS_CSV,
     num_layers = int(manifest["num_layers"])
     table = build_feature_table(answers, token_layers, num_layers)
     table = add_logprob_feature(table, answers)
-    split_source = "manifest"
+    split_source = "answers.parquet split column"
     if manifest.get("split") == "pilot":
+        expected_hash = manifest.get("splits_file_sha256")
+        if expected_hash is not None and sha256_file(splits_csv) != expected_hash:
+            raise ValueError(f"{splits_csv} differs from the splits file the run used (sha256)")
         splits = pd.read_csv(splits_csv, dtype={"question_id": str})
         table = resolve_pilot_splits(table, splits)
         split_source = "pilot flags in splits.csv"
 
-    source = {}
-    for field in SOURCE_FIELDS:
-        source[field] = manifest.get(field)
+    source, missing = run_source(manifest)
     meta = {
         "feature_schema_version": FEATURE_SCHEMA_VERSION,
         "variants": list(VARIANTS),
@@ -150,6 +181,7 @@ def build_run_features(run_dir: str | Path, splits_csv: str | Path = SPLITS_CSV,
         "status_counts": status_counts(table).to_dict("records"),
         "split_source": split_source,
         "source": source,
+        "missing_source_fields": missing,
         "entropy_lens": ENTROPY_LENS,
         "entropy_source": entropy_source,
         "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
