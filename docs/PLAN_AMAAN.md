@@ -53,7 +53,9 @@ For a single-token answer the three records are identical. Validation picks the 
 
 A record that cannot be built keeps its row with a `status` and NaN features, so no question disappears silently.
 Statuses: `ok`, `empty_answer`, `no_content_token` (first_content only), `missing_token_rows`, `missing_layers`, `duplicate_layers`, `non_finite`, `final_top_mismatch`.
-`features_meta.json` stores the counts per variant and status, plus the source run, model revision, lens and cache schema version.
+`features_meta.json` stores the counts per variant and status, plus the source run, model and tokenizer revision, precision, seed, lens, cache schema version, dataset revision, splits file hash and, for a tuned lens, the checkpoint's sha256. Fields the manifest leaves empty are listed under `missing_source_fields`.
+The build refuses rows whose run ID or lens differs from the manifest.
+`mean_logprob` is filled for every non-empty answer, so the log prob baseline is scored only on records with status `ok`, the same answers as every other feature set.
 
 ## Running
 
@@ -75,7 +77,8 @@ A tuned-lens run without its logit-lens run is refused. `features_meta.json` rec
 
 The mean answer-token log prob is recomputed from `token_logprobs` over the answer span and checked against `mean_answer_logprob` in the cache. A mismatch stops the build.
 
-A pilot run labels every row `pilot`. The build looks up each question's real split (fit or val) from the pilot flags in `data/splits.csv` and records `split_source` in `features_meta.json`, so pilot records can go straight into fitting and validation.
+A pilot run labels every row `pilot`. The build looks up each question's real split (fit or val) from the pilot flags in `data/splits.csv`, after checking the file's hash against the run's, and records `split_source` in `features_meta.json`.
+Pilot records feed the pilot gate. They are not mixed with the full fit and val runs, which already hold the same questions.
 
 ## Pilot gate
 
@@ -107,18 +110,21 @@ The plan's scorer example (risks 0.10, 0.20, 0.80 for correct, wrong, correct) g
 
 ## Detector and selection
 
-- `ddk/detector.py` fits an L2 logistic regression with Newton steps on log loss plus `l2 / 2` times the squared weights. The bias is not penalized. This is the same objective as scikit-learn with `C = 1 / l2`, and a test checks the coefficients agree.
+- `ddk/detector.py` fits an L2 logistic regression with Newton steps on log loss plus `l2 / 2` times the squared weights. The bias is not penalized. This is the same objective as scikit-learn with `C = 1 / l2`. A test checks the penalized gradient is zero at the returned weights, and another compares the coefficients with scikit-learn when it is installed.
 - Scaling is learned from the fit records only. A constant column is left unscaled.
 - Fitting refuses any record whose split is not `fit`, and the validation comparison refuses any record whose split is not `val`. Test IDs cannot reach a fit or a selection.
+- Fitting and validation also refuse a question that appears twice within a variant, for example pilot records next to the full run or a sampled run.
 - Candidates are every (variant, feature set) pair from `candidate_feature_sets`, plus d, f and r added to each variant's best published readout. All candidates are scored on the answers that are `ok` under every variant, so they share one denominator.
 - Selection rule, recorded before selecting and saved with the result: highest validation AUROC, ties within 1e-9 go to fewer feature columns, then variant name, then feature set name.
 
 ## Freeze and score
 
-`ddk/scorer.py` writes `frozen_config.yaml` with the model and lens it belongs to, the variant, the ordered columns, scaling, coefficients, label column, positive class, selection rule, seed and the full validation table. Freezing refuses fit and val features from different models or lenses.
+`ddk/scorer.py` writes `frozen_config.yaml` with the model and lens it belongs to, the feature schema version, the variant, the ordered columns, scaling, coefficients, label column, positive class, the selection rule that was applied, the full validation table, and the fit and val runs' source fields (run ID, seed, precision, revisions, cache schema). `seed` is the held-out bootstrap seed, since fitting is deterministic.
+Freezing refuses fit and val features from different models, lenses or feature schemas, a selection that is not the rule's winner, and a detector whose columns do not match the selected set.
 
 ```bash
 python scripts/score.py --frozen frozen_config.yaml --features-dir <run_dir> --out heldout_scores.parquet
 ```
 
-Scoring refuses features from another model revision, lens or layer count. Records that are not `ok` keep their status and get no risk.
+Scoring refuses features from another model revision, lens, layer count or feature schema. Records that are not `ok` keep their status and get no risk.
+Validation scored every candidate on answers that are `ok` under every variant. Held-out scoring keeps every `ok` record of the frozen variant, so its N can be larger than the validation N.
