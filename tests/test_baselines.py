@@ -114,11 +114,9 @@ def test_run_features_are_written_with_their_source(tmp_path):
 
 def test_dataset_revision_and_lens_checkpoint_are_recorded(tmp_path):
     lens_meta = {"translators_sha256": "ab" * 32, "path": "lens/qwen"}
-    make_run_dir(tmp_path, lens="tuned", dataset_revision="rev1", tokenizer_revision="0" * 40,
+    # a tuned run needs its logit run, so the checkpoint copy is shown on a single run
+    make_run_dir(tmp_path, dataset_revision="rev1", tokenizer_revision="0" * 40,
                  splits_file_sha256="cd" * 32, lens_meta=lens_meta)
-    token_layers = pd.read_parquet(tmp_path / "token_layers.parquet")
-    token_layers["lens"] = "tuned"
-    token_layers.to_parquet(tmp_path / "token_layers.parquet", index=False)
     meta = write_run_features(tmp_path, tmp_path / "features")
     assert meta["source"]["dataset_revision"] == "rev1"
     assert meta["source"]["lens_sha256"] == "ab" * 32
