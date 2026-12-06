@@ -47,7 +47,7 @@ def test_multi_token_selectors_pick_different_rows():
     first = record(table, "ex03", "first_content")
     last = record(table, "ex03", "last_token")
     aggregate = record(table, "ex03", "aggregate")
-    # ' The' is skipped, so the first content token is ' Beat'
+    # the article is skipped, so the first content token is index 1
     assert first["token_index"] == 1
     assert last["token_index"] == 2
     assert pd.isna(aggregate["token_index"])
@@ -96,7 +96,7 @@ def test_empty_answer_has_a_reason_and_no_features():
 
 def test_incomplete_trace_is_recorded_not_dropped():
     answers, token_layers = small_cache()
-    # drop layer 2 of the ' Beat' token in ex03
+    # drop layer 2 of the first content token in ex03
     broken = token_layers[~((token_layers["question_id"] == "ex03")
                             & (token_layers["answer_token_index"] == 1)
                             & (token_layers["layer"] == 2))]

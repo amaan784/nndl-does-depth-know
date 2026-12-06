@@ -21,7 +21,7 @@ class TraceError(ValueError):
 
 @dataclass
 class TokenTrace:
-    """per-layer values for one answer token, ordered by layer 1..L"""
+    """per-layer values for one answer token, ordered from the first layer to the last"""
 
     top_tokens: list[int]
     p_final: list[float]
@@ -47,7 +47,7 @@ def _num_layers(top_tokens) -> int:
 
 
 def convergence_depth(top_tokens) -> float:
-    """first layer from which the top token stays equal to the final one, divided by L"""
+    """first layer from which the top token stays the final one, over the layer count"""
     num_layers = _num_layers(top_tokens)
     final_token = top_tokens[-1]
     first_layer = num_layers
@@ -68,7 +68,7 @@ def flip_count(top_tokens) -> int:
 
 
 def patience(top_tokens) -> float:
-    """longest run of consecutive layers with the same top token, divided by L"""
+    """longest run of consecutive layers with the same top token, over the layer count"""
     num_layers = _num_layers(top_tokens)
     longest_run = 1
     current_run = 1
@@ -112,7 +112,7 @@ def trace_from_rows(rows: pd.DataFrame, num_layers: int | None = None) -> TokenT
 
     top_tokens = ordered["top_token_id"].astype(int).tolist()
     final_tops = ordered["final_top_token_id"].astype(int).unique().tolist()
-    # the cache defines the final token as the top token of layer L, so both must agree
+    # the cache defines the final token as the last layer's top token, so both must agree
     if len(final_tops) != 1 or final_tops[0] != top_tokens[-1]:
         raise TraceError(
             "final_top_mismatch",

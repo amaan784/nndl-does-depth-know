@@ -70,7 +70,7 @@ def answer_row(question_id, start, end, first_content, correct=1, split="fit", t
 
 
 def beatles_rows() -> pd.DataFrame:
-    """ex03 answers ' The Beatles' as tokens ' The', ' Beat', 'les' with three layers each"""
+    """ex03 answers the beatles as an article token and two content tokens, three layers each"""
     the_token = layer_rows("ex03", 0, [7, 8, 9], [0.1, 0.2, 0.3])
     beat_token = layer_rows("ex03", 1, [5, 5, 6], [0.3, 0.4, 0.6])
     les_token = layer_rows("ex03", 2, [4, 4, 4], [0.7, 0.8, 0.9])

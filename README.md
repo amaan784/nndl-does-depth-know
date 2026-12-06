@@ -30,3 +30,4 @@ python scripts/run.py --config configs/qwen_fp16_pilot.yaml   # resumable, see d
 ## Plans
 
 - [Adit: generation, grading, lens, cache](docs/PLAN_ADIT.md)
+- [Amaan: features, baselines, detector, main table](docs/PLAN_AMAAN.md)
