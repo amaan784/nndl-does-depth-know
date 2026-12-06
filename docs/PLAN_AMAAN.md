@@ -60,6 +60,17 @@ python scripts/build_features.py --run-dir <run_dir>              # writes into 
 python scripts/build_features.py --run-dir <run_dir> --out-dir X  # or somewhere else
 ```
 
+Plan item 6 reads the trajectory (top tokens and `p_final_token`) through the tuned lens and all three TriLens entropies through the logit lens.
+Adit's cache decodes the attention and MLP outputs with the logit lens in every run, but `entropy_resid` uses the run's lens.
+So a tuned-lens run (`<run_id>_tuned`) is built together with its logit-lens run, which supplies `entropy_resid`:
+
+```bash
+python scripts/build_features.py --run-dir <run>_tuned --entropy-run-dir <run>
+```
+
+The build checks that both runs share the model, revision, precision, split, seed and layer count, and that every (question, sample) has the same generated tokens, answer span and grade.
+A tuned-lens run without its logit-lens run is refused. `features_meta.json` records `entropy_lens` and `entropy_source`.
+
 The mean answer-token log prob is recomputed from `token_logprobs` over the answer span and checked against `mean_answer_logprob` in the cache. A mismatch stops the build.
 
 A pilot run labels every row `pilot`. The build looks up each question's real split (fit or val) from the pilot flags in `data/splits.csv` and records `split_source` in `features_meta.json`, so pilot records can go straight into fitting and validation.
