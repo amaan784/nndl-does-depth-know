@@ -117,7 +117,8 @@ def common_ok_ids(table: pd.DataFrame, variants) -> set:
     return shared or set()
 
 
-def _restrict(table: pd.DataFrame, variant: str, keys: set) -> pd.DataFrame:
+def restrict_to_keys(table: pd.DataFrame, variant: str, keys: set) -> pd.DataFrame:
+    """one variant's records for the given answer keys"""
     rows = table[table["variant"] == variant]
     keep = []
     for key in rows[ANSWER_KEY].itertuples(index=False, name=None):
@@ -126,8 +127,8 @@ def _restrict(table: pd.DataFrame, variant: str, keys: set) -> pd.DataFrame:
 
 
 def _evaluate(fit_table, val_table, variant, name, columns, fit_keys, val_keys, label, l2):
-    fit_rows = _restrict(fit_table, variant, fit_keys)
-    val_rows = _restrict(val_table, variant, val_keys)
+    fit_rows = restrict_to_keys(fit_table, variant, fit_keys)
+    val_rows = restrict_to_keys(val_table, variant, val_keys)
     detector = fit_detector(fit_rows, columns, label, l2)
     score = auroc(detector.risk(val_rows), val_rows[label].to_numpy())
     row = {"variant": variant, "feature_set": name, "n_features": len(columns), "n_fit": len(fit_rows),

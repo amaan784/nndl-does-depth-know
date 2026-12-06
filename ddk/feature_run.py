@@ -20,7 +20,7 @@ SOURCE_FIELDS = (
     "run_id", "model_name", "model_revision", "tokenizer_revision", "precision", "split",
     "seed", "lens", "cache_schema_version", "num_layers",
 )
-# plan item 6: trajectories may use the tuned lens, the three entropies always use the logit lens
+# plan item 6: trajectories may use the tuned lens, entropies always use the logit lens
 ENTROPY_LENS = "logit"
 PAIRED_RUN_FIELDS = ("model_name", "model_revision", "precision", "split", "seed", "num_layers")
 PAIRED_ANSWER_COLUMNS = ("gen_token_ids", "answer_token_start", "answer_token_end", "correct_strict")

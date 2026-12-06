@@ -15,9 +15,11 @@ ddk/
   bootstrap.py     # paired bootstrap over question ids
   detector.py      # l2 logistic regression, split guard, validation selection
   scorer.py        # frozen_config.yaml, scoring new records
+  pilot.py         # pilot gate: row counts, d histogram, first auroc table, cases to inspect
 scripts/
   build_features.py
   score.py
+  pilot_report.py
 ```
 
 ## Feature definitions
@@ -74,6 +76,24 @@ A tuned-lens run without its logit-lens run is refused. `features_meta.json` rec
 The mean answer-token log prob is recomputed from `token_logprobs` over the answer span and checked against `mean_answer_logprob` in the cache. A mismatch stops the build.
 
 A pilot run labels every row `pilot`. The build looks up each question's real split (fit or val) from the pilot flags in `data/splits.csv` and records `split_source` in `features_meta.json`, so pilot records can go straight into fitting and validation.
+
+## Pilot gate
+
+On the 200-question pilot, per model:
+
+```bash
+python scripts/build_features.py --run-dir <pilot_run>
+python scripts/pilot_report.py --run-dir <pilot_run> --out-dir <report_dir>
+```
+
+The report writes:
+
+- `pilot_summary.json`: answers per split with wrong counts, records per variant, whether every variant has one record per answer, and status counts.
+- `d_histogram.csv` and `d_histogram.pdf`: counts of each depth d = k / L for correct and wrong answers, one panel per variant, records with status `ok` only. The figure shows the share within each class and the legend gives each class's N.
+- `pilot_auroc.csv`: every candidate fitted on the pilot's fit questions and scored on its val questions, plus the unfitted confidence and log prob baselines on the same validation answers.
+- `pilot_cases.csv`: the most confident wrong answers and the latest-settling correct answers, with the question and extracted answer, to inspect with Adit.
+
+About half the pilot questions are fit and half are val, so the AUROC table is a sanity check and selects nothing. A weak pilot result is still a valid result.
 
 ## Metrics
 
