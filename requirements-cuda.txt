@@ -1,4 +1,4 @@
 # Extra dependencies for CUDA-only runs (Colab): 8-bit / 4-bit quantized loading.
 # torch is left to Colab's preinstalled CUDA build (>=2.6 per requirements.txt).
 -r requirements.txt
-bitsandbytes==0.50.2  # the version the Colab GPU test passed with
+bitsandbytes==0.50.2  # the version the Colab GPU test ran with

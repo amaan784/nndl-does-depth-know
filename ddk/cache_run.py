@@ -141,7 +141,7 @@ def alignment_check(stats: dict, answers: pd.DataFrame, lens_name: str, precisio
     if precision == "int8":
         agreement = stats["agree"] / stats["total"] if stats["total"] else float("nan")
         check["profile"] = "int8_approximate"
-        check["top_agreement"] = round(agreement, 4)
+        check["top_agreement"] = round(agreement, 4) if math.isfinite(agreement) else None
         check["bounds"] = {"max_logit_diff": max_logit_diff, "gen_diff_soft": soft,
                            "min_top_agreement": INT8_MIN_TOP_AGREEMENT,
                            "max_fraction_over_soft": INT8_MAX_FRACTION_OVER_SOFT}
