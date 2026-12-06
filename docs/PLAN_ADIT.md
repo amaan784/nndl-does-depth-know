@@ -131,8 +131,9 @@ python scripts/run.py --config ... --no-cache                          # generat
 
 ## Failure audit
 
-- `python scripts/audit.py sample --root <outputs> --out data/audit.csv` draws 25 exact-match failures per (model, split) from the fp16 greedy logit-lens fit and val runs (seed 20261205). Test data is never read. The notebook has a cell for it.
-- Each row gets a label and a one-line reason:
+- `python scripts/audit.py sample --root <outputs> --out data/audit.csv` draws 25 strict failures per (model, split) from the fp16 greedy logit-lens fit and val runs (seed 20261205). Test data is never read. It refuses runs graded by another grader version. Next to the CSV it writes `audit_sample.json`: the source runs, each stratum's answer and failure counts, and a hash of the sampled rows. The notebook has a cell for it.
+- Every strict failure is eligible, including empty answers. Aliases are stored as a JSON list. Rows whose question was also drawn for the other model are flagged (`same_question_other_model`) so they get consistent labels.
+- Each row gets a label and a one-line reason. Labels are read case and space insensitively:
 
 | Label | Meaning |
 |---|---|
@@ -140,8 +141,11 @@ python scripts/run.py --config ... --no-cache                          # generat
 | `paraphrase` | The answer is right but does not exactly match an alias (a missed alias, a fuller or shorter name, a spelling variant) |
 | `ambiguous` | The question or aliases allow more than one reading, or the answer cannot be judged |
 
-- `python scripts/audit.py summarize` validates the labels and writes `data/audit_summary.json`: label counts per model, the share of strict failures that are actually right, and the lenient rule's precision (credited failures that are paraphrases) and recall (paraphrases it credits) on the audit.
-- The summary records the sha256 of `ddk/grading.py`. A test fails if the grader changes after that, which keeps the lenient rule frozen before the test split is graded. Changing it means a new audit and a `GRADER_VERSION` bump.
+- `python scripts/audit.py summarize` checks that the CSV still holds exactly the sampled rows, validates the labels and regrades every row with the current grader. It writes `data/audit_summary.json` with:
+  - label counts overall and per model
+  - the share of strict failures that are actually right, per model, raw and reweighted by each stratum's failure count (the strata are equal in size, not proportional)
+  - the lenient rule's recall (paraphrases it credits) and precision (credited rows that are paraphrases), each as k, n, rate and a 95% Wilson interval. Few failures are lenient-credited, so precision rests on a small n, and ambiguous rows count against it
+- Freeze: the summary stores a hash of what the grader does on the 100 rows (extracted answer, strict, lenient, match type). A test regrades and compares, so a change in grading behavior, in `ddk/grading.py` or the stop rule it uses, fails until a new audit is done and `GRADER_VERSION` is bumped. Comment edits pass.
 
 ## Handoff check
 
