@@ -1,10 +1,14 @@
-"""real runner output from the tiny models through the feature build
+"""real runner output from the tiny models through the feature build and the pilot report
 
 the other feature tests write their caches by hand, so these check that the cache the
 runner writes is the cache the features read, for the logit lens and a saved tuned lens
 """
 
+import hashlib
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -179,3 +183,95 @@ def test_features_match_the_cached_layer_trace(pilot_runs):
         expected = np.mean(np.asarray(per_token, dtype=float), axis=0)
         np.testing.assert_allclose(record[columns].to_numpy(dtype=float), expected, rtol=1e-6)
         assert record["mean_logprob"] == pytest.approx(answer["mean_answer_logprob"], rel=1e-6)
+
+
+def test_tuned_run_reads_entropy_from_its_logit_run(pilot_runs, tmp_path):
+    logit_run, tuned_run = pilot_runs
+    logit_table, _ = build_run_features(logit_run)
+    tuned_table, meta = build_run_features(tuned_run, entropy_run_dir=logit_run)
+    key = ["question_id", "sample_idx", "variant"]
+    merged = tuned_table.merge(logit_table, on=key, suffixes=("_tuned", "_logit"), validate="one_to_one")
+    assert len(merged) == len(logit_table)
+    assert (merged["status_tuned"] == merged["status_logit"]).all()
+    usable = merged[merged["status_tuned"] == "ok"]
+
+    # all three entropies come from the logit lens in both tables
+    for column in [*RESID, *ATTN, *MLP]:
+        np.testing.assert_allclose(usable[f"{column}_tuned"], usable[f"{column}_logit"], rtol=1e-6)
+    # the last layer is never translated, so only the earlier layers move
+    np.testing.assert_allclose(usable["final_conf_tuned"], usable["final_conf_logit"], rtol=1e-5)
+    assert not np.allclose(usable["traj_01_tuned"], usable["traj_01_logit"])
+
+    # the swap matters, the tuned run's own residual entropy differs
+    tuned_layers = pd.read_parquet(tuned_run / "token_layers.parquet")
+    early = tuned_layers[tuned_layers["layer"] == 1]
+    logit_layers = pd.read_parquet(logit_run / "token_layers.parquet")
+    paired = early.merge(logit_layers, on=["question_id", "sample_idx", "answer_token_index", "layer"])
+    assert not np.allclose(paired["entropy_resid_x"], paired["entropy_resid_y"])
+
+    weights = (tmp_path / "lens" / "translators.safetensors").read_bytes()
+    assert meta["source"]["lens"] == "tuned"
+    assert meta["source"]["lens_sha256"] == hashlib.sha256(weights).hexdigest()
+    assert meta["entropy_source"] == {"run_id": "p", "lens": "logit"}
+
+
+def test_tuned_run_without_its_logit_run_is_refused(pilot_runs):
+    _, tuned_run = pilot_runs
+    with pytest.raises(ValueError, match="logit-lens run"):
+        build_run_features(tuned_run)
+
+
+def test_greedy_run_builds_but_does_not_pair_with_scripted_answers(pilot_runs, tmp_path, tiny_lm):
+    _, tuned_run = pilot_runs
+    records, _ = scripted_records()
+    run(pilot_config(tmp_path, "greedy"), tiny_lm, records, lens=LogitLens(tiny_lm.model), log=quiet)
+    greedy_run = tmp_path / "greedy"
+    answers = pd.read_parquet(greedy_run / "answers.parquet")
+    table, meta = build_run_features(greedy_run)
+    assert len(table) == len(answers) * len(VARIANTS)
+    total = 0
+    for row in meta["status_counts"]:
+        total += row["records"]
+    assert total == len(table)
+
+    # real generation gives other tokens than the script, so the pair is refused
+    with pytest.raises(ValueError, match="answers differ"):
+        build_run_features(tuned_run, entropy_run_dir=greedy_run)
+
+
+def test_pilot_commands_on_real_runs(pilot_runs, tmp_path):
+    logit_run, tuned_run = pilot_runs
+    report = tmp_path / "report"
+    environment = dict(os.environ, PYTHONPATH=str(ROOT))
+    commands = [
+        ["scripts/build_features.py", "--run-dir", str(tuned_run), "--entropy-run-dir", str(logit_run)],
+        ["scripts/pilot_report.py", "--run-dir", str(tuned_run), "--out-dir", str(report)],
+    ]
+    for command in commands:
+        subprocess.run([sys.executable, *command], cwd=ROOT, env=environment, check=True,
+                       capture_output=True)
+
+    summary = json.loads((report / "pilot_summary.json").read_text())
+    assert summary["answers"] == 2 * len(TEXTS)
+    # lyon, rome, the empty answer and the article are wrong in each split
+    assert summary["by_split"] == {"fit": {"answers": 6, "wrong": 4}, "val": {"answers": 6, "wrong": 4}}
+    assert summary["one_record_per_answer"] is True
+    assert summary["entropy_source"] == {"run_id": "p", "lens": "logit"}
+
+    table = pd.read_parquet(tuned_run / "features.parquet")
+    histogram = pd.read_csv(report / "d_histogram.csv")
+    for variant, rows in histogram.groupby("variant"):
+        usable = table[(table["variant"] == variant) & (table["status"] == "ok")]
+        assert rows["correct"].sum() + rows["wrong"].sum() == len(usable)
+    assert (report / "d_histogram.pdf").stat().st_size > 0
+
+    # paris, lyon, paris and rome are ok under every variant in val
+    aurocs = pd.read_csv(report / "pilot_auroc.csv")
+    assert set(aurocs["variant"]) == set(VARIANTS)
+    assert (aurocs["n_val"] == 4).all()
+
+    cases = pd.read_csv(report / "pilot_cases.csv", dtype={"question_id": str})
+    answers = pd.read_parquet(tuned_run / "answers.parquet").set_index("question_id")
+    assert len(cases) == 8
+    for _, case in cases.iterrows():
+        assert case["question"] == answers.loc[case["question_id"], "question"]
