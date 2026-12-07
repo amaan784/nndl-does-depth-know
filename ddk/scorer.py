@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -14,11 +14,20 @@ from ddk.detector import SELECTION_RULE, LogisticDetector, select_best
 from ddk.features import ANSWER_KEY, LABEL_COLUMNS
 from ddk.run import git_state
 
-FROZEN_SCHEMA_VERSION = 1
+# 2: prespecified detectors, frozen metric settings, feature schema and both runs' sources
+FROZEN_SCHEMA_VERSION = 2
 POSITIVE_CLASS = "wrong answer"
 MATCHED_FIELDS = ("model_name", "model_revision", "lens", "num_layers", "feature_schema_version")
 # read from the top of features_meta.json, every other matched field from its source
 TOP_LEVEL_FIELDS = ("num_layers", "feature_schema_version")
+METRIC_SETTINGS = {
+    "auroc": "wrong answer outranks correct answer, ties count half, one class gives nan",
+    "risk_coverage": "accept the lowest risk first, tied scores together",
+    "bootstrap_replicates": 1000,
+    "bootstrap_confidence": 0.95,
+    "bootstrap_unit": "question id, every method on the same draws",
+    "reference": "confidence",
+}
 
 
 @dataclass
@@ -42,27 +51,31 @@ class FrozenDetector:
     val_source: dict
     positive_class: str = POSITIVE_CLASS
     selection_rule: dict | None = None
+    prespecified: dict = field(default_factory=dict)
+    metrics: dict = field(default_factory=lambda: dict(METRIC_SETTINGS))
     frozen_schema_version: int = FROZEN_SCHEMA_VERSION
     created_utc: str = ""
     git_commit: str | None = None
     git_dirty: bool | None = None
 
 
-def _source_field(meta: dict, field: str):
-    if field in TOP_LEVEL_FIELDS:
-        return meta.get(field)
-    return meta["source"][field]
+def _source_field(meta: dict, name: str):
+    if name in TOP_LEVEL_FIELDS:
+        return meta.get(name)
+    return meta["source"][name]
 
 
 def freeze(detector: LogisticDetector, selected: pd.Series, comparison: pd.DataFrame, fit_meta: dict,
-           val_meta: dict, label: str, seed: int, rule: dict = SELECTION_RULE) -> FrozenDetector:
+           val_meta: dict, label: str, seed: int, rule: dict = SELECTION_RULE,
+           prespecified: dict | None = None) -> FrozenDetector:
     """record the winner with its validation table, refusing fit and val from different models
 
-    seed is the held-out bootstrap seed, since fitting itself is deterministic
+    seed is the held-out bootstrap seed, since fitting itself is deterministic, and
+    prespecified holds the other detectors of the selected variant, reported on held-out too
     """
-    for field in MATCHED_FIELDS:
-        if _source_field(fit_meta, field) != _source_field(val_meta, field):
-            raise ValueError(f"fit and val features differ in {field}, one detector belongs to one model")
+    for name in MATCHED_FIELDS:
+        if _source_field(fit_meta, name) != _source_field(val_meta, name):
+            raise ValueError(f"fit and val features differ in {name}, one detector belongs to one model")
     winner = select_best(comparison, rule)
     chosen = (str(selected["variant"]), str(selected["feature_set"]))
     if (str(winner["variant"]), str(winner["feature_set"])) != chosen:
@@ -88,6 +101,7 @@ def freeze(detector: LogisticDetector, selected: pd.Series, comparison: pd.DataF
         fit_source=dict(fit_meta["source"]),
         val_source=dict(val_meta["source"]),
         selection_rule=dict(rule),
+        prespecified=dict(prespecified or {}),
         created_utc=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         git_commit=git["git_commit"],
         git_dirty=git["git_dirty"],
@@ -104,16 +118,25 @@ def load_frozen(path: str | Path) -> FrozenDetector:
         raise ValueError(f"{path} has frozen schema {data.get('frozen_schema_version')}, "
                          f"expected {FROZEN_SCHEMA_VERSION}")
     data["detector"] = LogisticDetector(**data["detector"])
+    prespecified = {}
+    for name, saved in (data.get("prespecified") or {}).items():
+        prespecified[name] = LogisticDetector(**saved)
+    data["prespecified"] = prespecified
     return FrozenDetector(**data)
+
+
+def check_features_match(frozen: FrozenDetector, features_meta: dict) -> None:
+    """features must come from the model, lens, layer count and schema the detector was frozen for"""
+    for name in MATCHED_FIELDS:
+        found = _source_field(features_meta, name)
+        expected = getattr(frozen, name)
+        if found != expected:
+            raise ValueError(f"features have {name} {found!r} but the detector was frozen for {expected!r}")
 
 
 def score_records(frozen: FrozenDetector, table: pd.DataFrame, features_meta: dict) -> pd.DataFrame:
     """error risk for the frozen variant's records, nan with the status kept when not ok"""
-    for field in MATCHED_FIELDS:
-        found = _source_field(features_meta, field)
-        expected = getattr(frozen, field)
-        if found != expected:
-            raise ValueError(f"features have {field} {found!r} but the detector was frozen for {expected!r}")
+    check_features_match(frozen, features_meta)
     rows = table[table["variant"] == frozen.variant].reset_index(drop=True)
     if rows.empty:
         raise ValueError(f"no records for the frozen variant {frozen.variant!r}")
