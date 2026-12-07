@@ -8,7 +8,7 @@ accelerate==1.16.0
 datasets==5.2.0
 huggingface_hub==2.6.0
 safetensors==0.8.0
-# transformers 5.x refuses older jinja2 in apply_chat_template, which every prompt goes through
+# transformers 5.26.0 refuses older jinja2 in apply_chat_template, used by every prompt
 jinja2>=3.1.6
 numpy>=2.0
 pandas>=2.2
