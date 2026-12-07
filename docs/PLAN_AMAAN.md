@@ -16,10 +16,13 @@ ddk/
   detector.py      # l2 logistic regression, split guard, validation selection
   scorer.py        # frozen_config.yaml, scoring new records
   pilot.py         # pilot gate: row counts, d histogram, first auroc table, cases to inspect
+  semantic_entropy.py  # fixed test subset, meaning clusters, semantic entropy per question
 scripts/
   build_features.py
   score.py
   pilot_report.py
+  pick_semantic_subset.py
+  semantic_entropy.py
 ```
 
 ## Feature definitions
@@ -106,6 +109,27 @@ The report writes:
 - `pilot_cases.csv`: the most confident wrong answers and the latest-settling correct answers, with the question and extracted answer, to inspect with Adit. The text is joined on question and sample, so a tuned run's features pick up the text from either run, and a case with no answer row stops the report.
 
 About half the pilot questions are fit and half are val, so the AUROC table is a sanity check and selects nothing. A weak pilot result is still a valid result.
+
+## Semantic entropy
+
+Plan item 5, the expensive baseline, on 500 Qwen test questions.
+
+- `data/semantic_subset.csv` fixes the 500 question IDs: the first 500 test questions in `data/splits.csv` order. Adit's split script shuffled the test questions with a fixed seed, so they are a random sample, chosen from split labels alone before any detector was frozen. Redrawing needs `--force`.
+- After the freeze, Adit's sampling mode (10 answers per question at temperature 1.0) runs on them with a `qwen_sample10_test` config, the `qwen_sample10_val` config with `split: test` and run ID `qwen25-1.5b_sample10_test`. `--limit 500` takes exactly the subset, and Adit's handoff check accepts a run that covers the first N questions of its split. Semantic entropy needs no cache:
+
+  ```bash
+  python scripts/run.py --config configs/qwen_sample10_test.yaml --limit 500 --no-cache
+  ```
+
+- Answers are clustered greedily: an answer joins the first cluster whose first member shares its meaning. Two answers share a meaning when their normalized text is equal with punctuation both dropped and turned into spaces, so 1.5 and 15 differ, or when each entails the other with the question in front of each answer, judged by `microsoft/deberta-large-mnli`. This follows the bidirectional entailment rule described by Kuhn et al. (2023). Blank answers form their own meaning. The `extracted_answer` column is clustered, not the raw output.
+- For cluster shares p, semantic entropy is minus the sum of p log p with the natural log. Ten answers in one cluster give 0, and ten different meanings give log 10.
+
+```bash
+python scripts/semantic_entropy.py --run-dir <sampled_run> --out-dir <dir>
+```
+
+The command refuses a run from any model but Qwen2.5-1.5B-Instruct, a run that was not sampled at temperature 1.0 with 10 answers per question, a run on another split, and any subset question without all 10 samples.
+Each row of `semantic_entropy.parquet` names the run, model and revision. `semantic_entropy_meta.json` records the run's seed, precision, split, decoding, dataset revision, splits file hash and grader version, the hash of its answers file, the subset file hash and rule, the NLI model with the hub commit both loads were pinned to, the NLI device and library versions, and the meaning rule.
 
 ## Metrics
 
