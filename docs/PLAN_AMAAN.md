@@ -89,6 +89,20 @@ The mean answer-token log prob is recomputed from `token_logprobs` over the answ
 A pilot run labels every row `pilot`. The build looks up each question's real split (fit or val) from the pilot flags in `data/splits.csv`, after checking the file's hash against the run's, and records `split_source` in `features_meta.json`.
 Pilot records feed the pilot gate. They are not mixed with the full fit and val runs, which already hold the same questions.
 
+### Tests on real runner output
+
+Most feature tests write their caches by hand. `tests/test_runner_to_features.py` instead runs Adit's runner on the tiny Llama and Qwen2 models from `tests/conftest.py` and builds features from what it writes:
+
+- A scripted pilot run on six fit and six val pilot questions gives right, wrong, empty and article-only answers. Each answer gets one record per variant with the status its text calls for.
+- One wrong answer is `Answer: The Lyon.`, so its first content token is not the first answer token and its span ends before the last generated token. A variant that reads the wrong token then fails.
+- Every `ok` record matches the cached layer trace read through `ddk.handoff.trajectory`: trajectory, final confidence, all three entropies, and d, f and r recomputed from the top tokens. The tokens each variant reads come from the answer row, not from the feature table.
+- A tuned-lens run uses a lens that is saved and loaded back, the way `scripts/cache.py` reads one. Its features take all three entropies from the logit-lens run. Its final confidence matches the logit run, because the last layer is never translated. Its trajectory, d, f and r match its own trace. `lens_sha256` matches the saved translators.
+- A tuned run alone is refused. A greedy run from real generation matches its own trace too, but it cannot be the scripted tuned run's entropy source, because its answers differ.
+- `scripts/build_features.py` and `scripts/pilot_report.py` run as commands on the tuned pair and give the expected counts.
+
+The runs are made once per model for the whole module. The scripted generator lives in `tests/runner_fixtures.py`, shared with `tests/test_handoff.py`.
+These tests need the pinned `transformers` and `jinja2` from `requirements.txt`.
+
 ## Pilot gate
 
 On the 200-question pilot, per model:
