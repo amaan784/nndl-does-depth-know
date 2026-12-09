@@ -28,10 +28,10 @@ The first `modal run` builds the worker image, and later runs reuse it. The imag
 - **GPU.** Every GPU step runs on an L4 (`GPU` in `modal_app.py`). fp16 outputs depend on the device type, so keep one GPU type for all main runs. The int8 and int4 alignment bounds were measured on a Colab T4, so run `gpu-check` before the quantized runs to check them on the L4.
 - **No hub calls.** Workers run with `HF_HUB_OFFLINE=1`, since the weights and data are in the image. Only semantic entropy goes online, to look up the NLI model's commit. Hub kernels are off (`use_kernels=False` in both model loaders, and `USE_HUB_KERNELS=0`). transformers 5.26 would otherwise swap unpinned layer code from the Hub into every CUDA model at load time, on Colab too.
 - **Lanes.** A stage runs its lanes side by side, one container each. The steps of a lane run one after another.
-- **Detached runs.** A conductor container starts the lanes and waits for them. So `modal run --detach` keeps going after the laptop disconnects.
+- **Detached runs.** A conductor container starts the lanes and waits for them. So `modal run --detach` keeps going after the laptop disconnects. The conductor plans the stages from the pushed commit, so local edits never change what runs. Before you run a group again, check `modal app list` and stop any earlier app still running it, since two apps would write the same run folders.
 - **Saving and resuming.** Lanes commit the volume every 5 minutes and after each step. A run that stops resumes from its last checkpoint when its stage runs again, and a lost container is retried twice.
 - **Missing inputs.** A step whose inputs are missing does not start. Its stage fails and names the missing paths, and later stages do not start.
-- **Steps that never repeat.** A trained lens is never replaced, because a new lens would not match the tuned runs cached with the old one. A freeze is never redone, because held-out runs may already use it. The audit sample and semantic entropy are also made once. To redo one, delete its folder on the volume first.
+- **Steps that never repeat.** A trained lens is never replaced, because a new lens would not match the tuned runs cached with the old one. A freeze is never redone, because held-out runs may already use it. The audit sample and semantic entropy are also made once. To redo one, delete its folder on the volume first. A freeze may be redone only before any test-split step has run. After that, a new freeze would let test results inform selection.
 - **The test split.** Every step that names a test config or test run waits for both `frozen_config.yaml` files. So no test run exists before both freezes, and test data cannot reach fitting or selection.
 
 Outputs go to the Modal volume `ddk-outputs`, mounted at `/vol` in every worker:
@@ -87,6 +87,7 @@ modal run --detach modal_app.py --stage precision,precision-scores
 ```
 
 - Read the pilot report before the second group. A weak pilot result is still a valid result.
+- Label and summarize the audit before the third group, so the lenient rule is frozen before test is graded. See below.
 - Stages run in plan order, whatever order `--stage` lists them in. `--stage all` runs every stage, but one call's conductor stops after 24 hours, and `modes` alone is long. Run a group again to resume it. A finished run loads its model, sees it is complete and stops.
 
 ## Following and downloading
@@ -97,9 +98,10 @@ modal app logs <app id> -f                               # follow it
 modal volume ls ddk-outputs outputs
 modal volume get ddk-outputs main_table ./modal_results/main_table
 modal volume get ddk-outputs audit/audit.csv data/audit.csv
+modal volume get ddk-outputs audit/audit_sample.json data/audit_sample.json
 ```
 
-Copy what the paper needs to Drive, so large outputs stay out of git. Label the audit file, then run `python scripts/audit.py summarize` locally and commit `data/audit.csv` and `data/audit_summary.json`.
+Copy what the paper needs to Drive, so large outputs stay out of git. Label the audit file, then run `python scripts/audit.py summarize` locally and commit `data/audit.csv`, `data/audit_sample.json` and `data/audit_summary.json`. `summarize` needs `audit_sample.json` next to the CSV.
 
 ## Not covered
 

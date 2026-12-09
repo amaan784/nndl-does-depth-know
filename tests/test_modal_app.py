@@ -150,13 +150,11 @@ def test_baked_models_and_data_are_the_ones_the_configs_and_scripts_load(modal_a
 
 def test_main_sends_the_plan_to_the_conductor_and_fails_on_a_failed_stage(modal_app, monkeypatch, capsys):
     monkeypatch.setattr(stages, "resolve_commit", lambda ref, url: COMMIT)
-    plan = []
-    for stage in stages.stages_named("lens,pilot"):
-        plan.append(stage.as_dict())
     modal_app.conduct.reply = [{"stage": "lens", "passed": True, "lanes": []},
                                {"stage": "pilot", "passed": True, "lanes": []}]
     modal_app.main("pilot,lens", ref="main")
-    assert modal_app.conduct.remote_calls == [(COMMIT, plan)]
+    # only the names travel, the conductor plans from the commit itself
+    assert modal_app.conduct.remote_calls == [(COMMIT, "pilot,lens")]
     assert "train_lens.py" in capsys.readouterr().out
     modal_app.conduct.reply = [{"stage": "lens", "passed": False, "lanes": []}]
     with pytest.raises(SystemExit):
@@ -187,11 +185,15 @@ def test_lanes_reload_the_volume_then_commit_through_the_runner(modal_app, monke
 
 
 def test_the_conductor_sends_gpu_and_cpu_lanes_to_their_workers(modal_app, monkeypatch):
-    monkeypatch.setattr(modal_app, "checkout", lambda commit: stages)
-    plan = []
-    for stage in stages.stages_named("freeze,heldout"):
-        plan.append(stage.as_dict())
-    modal_app.conduct.raw(COMMIT, plan)
+    checked_out = []
+
+    def checkout(commit):
+        checked_out.append(commit)
+        return stages
+
+    monkeypatch.setattr(modal_app, "checkout", checkout)
+    modal_app.conduct.raw(COMMIT, "heldout,freeze")
+    assert checked_out == [COMMIT]
     assert len(modal_app.cpu_lane.spawned) == 2 and len(modal_app.gpu_lane.spawned) == 0
     # the fake lanes return no results, so the freeze stage fails and heldout never starts
     assert modal_app.cpu_lane.spawned[0][0] == COMMIT

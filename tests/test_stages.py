@@ -108,8 +108,47 @@ def test_every_step_on_the_test_split_waits_for_both_freezes():
             count += 1
             for path in stages.frozen_configs():
                 assert path in step.requires, step.argv
-    # heldout 5, precision 4, test features 4, semantic 1, main table 1, precision scores 7
-    assert count == 22
+    # runs and handoff checks: heldout 5 and 3, precision 4 and 2
+    # then test features 4, semantic 1, main table 1, precision scores 7
+    assert count == 27
+
+
+def test_every_test_run_is_handoff_checked_in_its_own_lane():
+    for stage in stages.stages_named("heldout,precision"):
+        for lane in stage.lanes:
+            made = []
+            for step in lane[:-1]:
+                made.extend(written_by(step))
+            check = lane[-1]
+            checked = []
+            for index, arg in enumerate(check.argv):
+                if arg == "--run-dir":
+                    checked.append(check.argv[index + 1])
+            assert check.argv[0] == "scripts/check_handoff.py" and "--recompute" in check.argv
+            assert checked == made and len(made) > 0, stage.name
+            for run_dir in made:
+                assert f"{run_dir}/manifest.json" in check.requires
+
+
+def test_gpu_check_finds_the_qwen_lens_where_the_gpu_test_looks():
+    step = stages.stages_named("gpu-check")[0].lanes[0][0]
+    lens_root = dict(step.env)["DDK_LENS_DIR"]
+    # tests/test_modes_gpu.py adds the qwen folder to its lens dir
+    assert '/ "qwen25-1.5b"' in (ROOT / "tests" / "test_modes_gpu.py").read_text(encoding="utf-8")
+    assert f"{lens_root}/qwen25-1.5b/lens_meta.json" == stages.lens_meta(stages.QWEN)
+    assert stages.lens_meta(stages.QWEN) in step.requires
+
+
+def test_done_markers_are_the_files_their_scripts_write_last():
+    audit = stages.stages_named("audit")[0].lanes[0][0]
+    semantic = stages.stages_named("semantic")[0].lanes[0][0]
+    assert audit.done_if == "/vol/audit/audit_sample.json"
+    assert semantic.done_if == "/vol/semantic/qwen25-1.5b/semantic_entropy_meta.json"
+    audit_script = (ROOT / "scripts" / "audit.py").read_text(encoding="utf-8")
+    assert audit_script.index("df.to_csv(out") < audit_script.index("meta_path(out).write_text")
+    semantic_code = (ROOT / "ddk" / "semantic_entropy.py").read_text(encoding="utf-8")
+    parquet = semantic_code.index('out / "semantic_entropy.parquet"')
+    assert parquet < semantic_code.index('out / "semantic_entropy_meta.json"')
 
 
 def test_test_split_stages_come_after_the_freeze():
@@ -207,6 +246,34 @@ class FakeProcess:
             self.waits -= 1
             raise subprocess.TimeoutExpired("python", timeout)
         return self.code
+
+
+class StuckProcess:
+    """a process that never exits on its own, until it is terminated"""
+
+    def __init__(self):
+        self.terminated = False
+
+    def wait(self, timeout=None):
+        if self.terminated:
+            return -15
+        raise subprocess.TimeoutExpired("python", timeout)
+
+    def terminate(self):
+        self.terminated = True
+
+
+def test_run_lane_stops_its_step_when_a_save_fails(tmp_path):
+    process = StuckProcess()
+
+    def failing_save():
+        raise ConnectionError("Deadline exceeded")
+
+    steps = [Step(("scripts/run.py",)).as_dict()]
+    with pytest.raises(ConnectionError):
+        stages.run_lane(steps, str(tmp_path), failing_save, popen=lambda argv, cwd, env: process, log=quiet)
+    # a retried lane must not meet this step still writing
+    assert process.terminated
 
 
 def fake_popen(outcomes, calls):
@@ -339,6 +406,17 @@ def test_resolve_commit_prefers_a_branch_over_a_tag_of_the_same_name():
     listing = "b" * 40 + "\trefs/tags/main\n" + "a" * 40 + "\trefs/heads/main\n"
     assert stages.resolve_commit("main", "repo-url", run=fake_ls_remote(listing, calls)) == "a" * 40
     assert calls == [["git", "ls-remote", "repo-url", "main"]]
+
+
+def test_resolve_commit_takes_the_commit_an_annotated_tag_points_at():
+    calls = []
+    listing = "e" * 40 + "\trefs/tags/v1\n" + "f" * 40 + "\trefs/tags/v1^{}\n"
+    assert stages.resolve_commit("v1", "repo-url", run=fake_ls_remote(listing, calls)) == "f" * 40
+
+
+def test_resolve_commit_refuses_a_short_commit_by_name():
+    with pytest.raises(ValueError, match="all 40 characters"):
+        stages.resolve_commit("8c374ff", "repo-url", run=fake_ls_remote("", []))
 
 
 def test_resolve_commit_keeps_a_full_commit_and_refuses_an_unknown_ref():

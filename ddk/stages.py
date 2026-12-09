@@ -221,12 +221,17 @@ def semantic_parquet() -> str:
     return f"{SEMANTIC}/{QWEN.key}/semantic_entropy.parquet"
 
 
+def semantic_meta() -> str:
+    """written after the parquet, so it marks a finished semantic entropy step"""
+    return f"{SEMANTIC}/{QWEN.key}/semantic_entropy_meta.json"
+
+
 def semantic_step() -> Step:
     run = semantic_run()
     argv = ("scripts/semantic_entropy.py", "--run-dir", f"{OUTPUTS}/{run}", "--out-dir", f"{SEMANTIC}/{QWEN.key}")
     # the nli model's revision is looked up on the hub, its weights come from the image
     online = (("HF_HUB_OFFLINE", "0"),)
-    return Step(argv, frozen_configs() + (manifest(run),), done_if=semantic_parquet(), env=online)
+    return Step(argv, frozen_configs() + (manifest(run),), done_if=semantic_meta(), env=online)
 
 
 def per_model(make) -> tuple[tuple[Step, ...], ...]:
@@ -245,8 +250,9 @@ def build_stages() -> tuple[Stage, ...]:
     smoke = run_step("qwen_fp16_pilot", limit=SMOKE_LIMIT, output_dir=SMOKE)
     stages.append(Stage("smoke", True, ((smoke,),), "a 10-question qwen run, kept apart from the real runs"))
     stages.append(Stage("lens", True, per_model(lambda model: [train_lens_step(model)]), "one tuned lens per model"))
+    # the gpu test looks for the qwen folder inside its lens dir, as colab sets it
     gpu_tests = Step(("-m", "pytest", "-q", "-s", "-m", "gpu", "tests/test_modes_gpu.py"), (lens_meta(QWEN),),
-                     env=(("DDK_LENS_DIR", lens_dir(QWEN)),))
+                     env=(("DDK_LENS_DIR", LENS),))
     stages.append(Stage("gpu-check", True, ((gpu_tests,),), "the 8-bit, 4-bit and sampling checks on this gpu"))
     stages.append(Stage("pilot", True, per_model(lambda model: run_pair(f"{model.config}_fp16_pilot")),
                         "the 200-question pilot, logit then tuned lens"))
@@ -255,8 +261,9 @@ def build_stages() -> tuple[Stage, ...]:
     stages.append(Stage("modes", True, mode_lanes(), "10-sample, 8-bit and 4-bit qwen runs on pilot, fit and val"))
     handoff = Step(("scripts/check_handoff.py", "--root", OUTPUTS, "--recompute", str(HANDOFF_RECOMPUTE)))
     stages.append(Stage("handoff", True, ((handoff,),), "adit's handoff check on every finished run"))
+    # audit.py writes audit_sample.json after the csv, so it marks a finished sample
     audit = Step(("scripts/audit.py", "sample", "--root", OUTPUTS, "--out", f"{AUDIT}/audit.csv"),
-                 done_if=f"{AUDIT}/audit.csv")
+                 done_if=f"{AUDIT}/audit_sample.json")
     stages.append(Stage("audit", False, ((audit,),), "the 100 strict failures to label, from fit and val"))
     stages.append(Stage("features", False, per_model(dev_feature_steps), "fit and val features for both lenses"))
     stages.append(Stage("freeze", False, per_model(lambda model: [freeze_step(model)]),
@@ -306,15 +313,33 @@ def mode_lanes() -> tuple[tuple[Step, ...], ...]:
     return tuple(sampled), tuple(int8), tuple(int4)
 
 
+def handoff_step(runs: list[str], requires: tuple[str, ...] = ()) -> Step:
+    """adit's handoff check on the runs a lane just made, before anything reads them"""
+    argv = ["scripts/check_handoff.py"]
+    needed = list(requires)
+    for run in runs:
+        argv.extend(["--run-dir", f"{OUTPUTS}/{run}"])
+        needed.append(manifest(run))
+    argv.extend(["--recompute", str(HANDOFF_RECOMPUTE)])
+    return Step(tuple(argv), tuple(needed))
+
+
+def checked_pair(config: str, frozen: tuple[str, ...]) -> tuple[Step, ...]:
+    """a test run pair, then the handoff check on both runs"""
+    runs = [run_id(config), run_id(config, tuned=True)]
+    return run_pair(config, frozen) + (handoff_step(runs, frozen),)
+
+
 def heldout_lanes(frozen: tuple[str, ...]) -> tuple[tuple[Step, ...], ...]:
-    lanes = list(per_model(lambda model: run_pair(f"{model.config}_fp16_test", frozen)))
-    lanes.append((run_step("qwen_sample10_test", limit=SEMANTIC_LIMIT, no_cache=True, requires=frozen),))
+    lanes = list(per_model(lambda model: checked_pair(f"{model.config}_fp16_test", frozen)))
+    sampled = run_step("qwen_sample10_test", limit=SEMANTIC_LIMIT, no_cache=True, requires=frozen)
+    lanes.append((sampled, handoff_step([semantic_run()], frozen)))
     return tuple(lanes)
 
 
 def precision_lanes(frozen: tuple[str, ...]) -> tuple[tuple[Step, ...], ...]:
     """the frozen detector reads tuned-lens features, so these runs use the fp16 tuned lens too"""
-    return run_pair("qwen_int8_test", frozen), run_pair("qwen_int4_test", frozen)
+    return checked_pair("qwen_int8_test", frozen), checked_pair("qwen_int4_test", frozen)
 
 
 def precision_score_lanes(frozen: tuple[str, ...]) -> tuple[tuple[Step, ...], ...]:
@@ -391,11 +416,18 @@ def run_lane(steps: list[dict], repo_dir: str, save, commit_every: float = 300.0
         started = time.monotonic()
         process = popen([sys.executable, *step["argv"]], cwd=repo_dir, env=env)
         code = None
-        while code is None:
-            try:
-                code = process.wait(timeout=commit_every)
-            except subprocess.TimeoutExpired:
-                save()
+        try:
+            while code is None:
+                try:
+                    code = process.wait(timeout=commit_every)
+                except subprocess.TimeoutExpired:
+                    save()
+        except BaseException:
+            # a retry of this lane must not find the step still writing to the volume
+            if code is None:
+                process.terminate()
+                process.wait()
+            raise
         save()
         minutes = round((time.monotonic() - started) / 60, 1)
         status = "ok" if code == 0 else "failed"
@@ -467,10 +499,12 @@ def resolve_commit(ref: str, repo_url: str, run=subprocess.run) -> str:
     for line in listing.splitlines():
         commit, name = line.split("\t")
         found[name] = commit
-    # a branch wins over a tag of the same name
-    for name in (f"refs/heads/{ref}", f"refs/tags/{ref}", ref):
+    # a branch wins over a tag of the same name, and a peeled tag names the commit itself
+    for name in (f"refs/heads/{ref}", f"refs/tags/{ref}^{{}}", f"refs/tags/{ref}", ref):
         if name in found:
             return found[name]
+    if re.fullmatch(r"[0-9a-f]{7,39}", ref):
+        raise ValueError(f"{ref} looks like a short commit. Give all 40 characters")
     raise ValueError(f"{ref} is not a branch or tag on {repo_url}. Push it first, the workers clone from there")
 
 

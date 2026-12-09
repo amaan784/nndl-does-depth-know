@@ -126,9 +126,15 @@ class Lane:
 
 
 @app.function(timeout=DAY)
-def conduct(commit: str, plan: list) -> list:
-    """start each stage's lanes side by side and wait, so a detached run needs no laptop"""
+def conduct(commit: str, names: str) -> list:
+    """plan the named stages from the commit itself, then start each stage's lanes side by side
+
+    the conductor waits for the lanes, so a detached run needs no laptop
+    """
     stages = checkout(commit)
+    plan = []
+    for stage in stages.stages_named(names):
+        plan.append(stage.as_dict())
 
     def spawn(gpu: bool, steps: list):
         worker = gpu_lane if gpu else cpu_lane
@@ -143,17 +149,16 @@ def main(stage: str, ref: str = "main") -> None:
     from ddk import stages
 
     chosen = stages.stages_named(stage)
-    plan = []
     for current in chosen:
         print(stages.describe(current))
-        plan.append(current.as_dict())
     commit = stages.resolve_commit(ref, REPO_URL)
     print(f"workers check out {ref} at {commit}")
     local = subprocess.run(["git", "-C", str(HERE), "rev-parse", "HEAD"], capture_output=True, text=True).stdout
     if local.strip() != commit:
-        print(f"note: the plan above was built from this checkout at {local.strip()[:8]}, not from {ref}")
-    report = conduct.remote(commit, plan)
+        print(f"note: the plan above is from this checkout at {local.strip()[:8]}, the workers plan from {ref}")
+    # the conductor plans from the commit, so local edits never change what runs
+    report = conduct.remote(commit, stage)
     for line in stages.report_lines(report):
         print(line)
-    if len(report) < len(plan) or not report[-1]["passed"]:
+    if len(report) < len(chosen) or not report[-1]["passed"]:
         raise SystemExit(1)
