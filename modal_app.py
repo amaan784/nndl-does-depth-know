@@ -15,6 +15,7 @@ from __future__ import annotations
 import importlib
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import modal
@@ -24,6 +25,9 @@ REPO_URL = "https://github.com/amaan784/nndl-does-depth-know.git"
 REPO_DIR = "/root/repo"
 VOLUME_PATH = "/vol"
 DAY = 24 * 60 * 60
+# how often and how long the conductor waits again after a dropped connection
+RECONNECTS = 5
+RECONNECT_PAUSE = 30.0
 
 # every main run uses this one gpu type, since fp16 outputs depend on it. colab measured
 # the int8 and int4 alignment bounds on a t4, so gpu-check checks them on this one
@@ -63,6 +67,9 @@ image = (
     .pip_install(BITSANDBYTES)
     .env({"HF_HOME": "/hf", "PYTHONUNBUFFERED": "1", "TOKENIZERS_PARALLELISM": "false"})
     .run_function(prefetch)
+    # everything is in the image, so workers stay off the hub, its rate limits and its
+    # kernels, which would swap unpinned code into the model layers
+    .env({"HF_HUB_OFFLINE": "1", "USE_HUB_KERNELS": "0"})
 )
 volume = modal.Volume.from_name("ddk-outputs", create_if_missing=True)
 app = modal.App("ddk", image=image)
@@ -102,6 +109,22 @@ def cpu_lane(commit: str, steps: list) -> list:
     return lane(commit, steps)
 
 
+class Lane:
+    """a spawned lane whose get() asks again when the connection drops, since the lane runs on"""
+
+    def __init__(self, call):
+        self.call = call
+
+    def get(self) -> list:
+        for _ in range(RECONNECTS):
+            try:
+                return self.call.get()
+            except modal.exception.ConnectionError as error:
+                print(f"lost the lane for a moment ({error!r}), asking again")
+                time.sleep(RECONNECT_PAUSE)
+        return self.call.get()
+
+
 @app.function(timeout=DAY)
 def conduct(commit: str, plan: list) -> list:
     """start each stage's lanes side by side and wait, so a detached run needs no laptop"""
@@ -109,7 +132,7 @@ def conduct(commit: str, plan: list) -> list:
 
     def spawn(gpu: bool, steps: list):
         worker = gpu_lane if gpu else cpu_lane
-        return worker.spawn(commit, steps)
+        return Lane(worker.spawn(commit, steps))
 
     return stages.conduct(plan, spawn)
 

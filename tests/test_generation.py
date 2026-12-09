@@ -114,6 +114,25 @@ def test_quantized_load_fails_before_download_off_cuda(precision):
         load_model(ModelConfig(name="does/not-exist", precision=precision), device="cpu")
 
 
+def test_load_model_keeps_the_plain_torch_layers(monkeypatch):
+    import transformers
+
+    from ddk import models
+
+    seen = {}
+
+    def fake_from_pretrained(name, **kwargs):
+        seen.update(kwargs)
+        raise LookupError("stop before the weights")
+
+    monkeypatch.setattr(models, "load_tokenizer", lambda name, revision: None)
+    monkeypatch.setattr(transformers.AutoModelForCausalLM, "from_pretrained", fake_from_pretrained)
+    with pytest.raises(LookupError):
+        load_model(ModelConfig(name="any/model", revision="0" * 40), device="cpu")
+    # hub kernels would replace layers with code fetched at load time
+    assert seen["use_kernels"] is False and seen["revision"] == "0" * 40
+
+
 def test_sampling_config_requires_do_sample():
     with pytest.raises(ValueError):
         RunConfig(run_id="r", model=ModelConfig(name="m"), decoding=DecodingConfig(num_samples=10))

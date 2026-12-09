@@ -121,7 +121,8 @@ class NliEntailment:
         # one commit for both loads, so neither follows a moving branch
         commit = resolve_revision(model_name, revision or "main")
         self.tokenizer = AutoTokenizer.from_pretrained(model_name, revision=commit)
-        model = AutoModelForSequenceClassification.from_pretrained(model_name, revision=commit)
+        # the plain torch layers, as ddk.models loads them
+        model = AutoModelForSequenceClassification.from_pretrained(model_name, revision=commit, use_kernels=False)
         self.model = model.to(self.device).eval()
         self.entailment_index = None
         for index, label in self.model.config.id2label.items():

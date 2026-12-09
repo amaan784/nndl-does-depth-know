@@ -224,7 +224,9 @@ def semantic_parquet() -> str:
 def semantic_step() -> Step:
     run = semantic_run()
     argv = ("scripts/semantic_entropy.py", "--run-dir", f"{OUTPUTS}/{run}", "--out-dir", f"{SEMANTIC}/{QWEN.key}")
-    return Step(argv, frozen_configs() + (manifest(run),), done_if=semantic_parquet())
+    # the nli model's revision is looked up on the hub, its weights come from the image
+    online = (("HF_HUB_OFFLINE", "0"),)
+    return Step(argv, frozen_configs() + (manifest(run),), done_if=semantic_parquet(), env=online)
 
 
 def per_model(make) -> tuple[tuple[Step, ...], ...]:

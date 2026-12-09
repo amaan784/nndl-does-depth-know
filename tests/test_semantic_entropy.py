@@ -263,6 +263,22 @@ def test_run_on_another_split_is_refused(tmp_path):
         write_semantic_entropy(run, subset, tmp_path / "out", fake_entails)
 
 
+def test_nli_model_loads_the_pinned_commit_without_hub_kernels(monkeypatch):
+    import transformers
+
+    seen = {}
+
+    def fake_from_pretrained(name, **kwargs):
+        seen.update(kwargs)
+        raise LookupError("stop before the weights")
+
+    monkeypatch.setattr(transformers.AutoTokenizer, "from_pretrained", lambda name, revision: None)
+    monkeypatch.setattr(transformers.AutoModelForSequenceClassification, "from_pretrained", fake_from_pretrained)
+    with pytest.raises(LookupError):
+        NliEntailment(revision="e" * 40, device="cpu")
+    assert seen == {"revision": "e" * 40, "use_kernels": False}
+
+
 @pytest.mark.slow
 def test_real_nli_model_needs_both_directions():
     entails = NliEntailment(device="cpu")

@@ -162,6 +162,12 @@ def test_lanes_of_a_stage_never_write_the_same_place():
                     assert owner.setdefault(path, number) == number, (stage.name, path)
 
 
+def test_only_semantic_entropy_goes_online():
+    for stage, step in all_steps():
+        online = ("HF_HUB_OFFLINE", "0") in step.env
+        assert online == (step.argv[0] == "scripts/semantic_entropy.py"), step.argv
+
+
 def test_named_stages_come_back_once_in_plan_order():
     names = []
     for stage in stages.stages_named(" freeze,pilot,freeze "):

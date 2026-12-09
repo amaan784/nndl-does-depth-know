@@ -1,6 +1,7 @@
 """modal_app.py against a stand-in for the modal package, so no account or network is needed"""
 
 import importlib.util
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -71,6 +72,10 @@ class FakeApp:
         return wrap
 
 
+class FakeConnectionError(Exception):
+    pass
+
+
 class FakeVolume:
     def __init__(self, name):
         self.name = name
@@ -89,6 +94,7 @@ def fake_modal():
     module.App = FakeApp
     module.Volume = types.SimpleNamespace(from_name=lambda name, create_if_missing=False: FakeVolume(name))
     module.Retries = lambda **options: options
+    module.exception = types.SimpleNamespace(ConnectionError=FakeConnectionError)
     return module
 
 
@@ -125,7 +131,9 @@ def test_image_installs_the_pinned_requirements_and_bakes_the_weights_last(modal
     cuda_pins = (ROOT / "requirements-cuda.txt").read_text()
     assert modal_app.BITSANDBYTES in cuda_pins
     assert "torch>=2.6" in (ROOT / "requirements.txt").read_text() and modal_app.TORCH == "torch==2.9.1"
-    assert modal_app.image.calls[-1][0] == "run_function" and modal_app.image.calls[-1][1] == (modal_app.prefetch,)
+    assert modal_app.image.calls[-2][0] == "run_function" and modal_app.image.calls[-2][1] == (modal_app.prefetch,)
+    # after the download, workers never call the hub
+    assert modal_app.image.calls[-1] == ("env", ({"HF_HUB_OFFLINE": "1", "USE_HUB_KERNELS": "0"},), {})
     assert image_calls(modal_app, "env")[0][1][0]["HF_HOME"] == "/hf"
 
 
@@ -138,3 +146,96 @@ def test_baked_models_and_data_are_the_ones_the_configs_and_scripts_load(modal_a
     assert (modal_app.DATASET, modal_app.SUBSET) == (splits.DATASET, splits.SUBSET)
     assert modal_app.DATASET_REVISION == splits.DATASET_REVISION
     assert modal_app.NLI_MODEL == NLI_MODEL
+
+
+def test_main_sends_the_plan_to_the_conductor_and_fails_on_a_failed_stage(modal_app, monkeypatch, capsys):
+    monkeypatch.setattr(stages, "resolve_commit", lambda ref, url: COMMIT)
+    plan = []
+    for stage in stages.stages_named("lens,pilot"):
+        plan.append(stage.as_dict())
+    modal_app.conduct.reply = [{"stage": "lens", "passed": True, "lanes": []},
+                               {"stage": "pilot", "passed": True, "lanes": []}]
+    modal_app.main("pilot,lens", ref="main")
+    assert modal_app.conduct.remote_calls == [(COMMIT, plan)]
+    assert "train_lens.py" in capsys.readouterr().out
+    modal_app.conduct.reply = [{"stage": "lens", "passed": False, "lanes": []}]
+    with pytest.raises(SystemExit):
+        modal_app.main("pilot,lens", ref="main")
+    # a report that stops early is a failure too
+    modal_app.conduct.reply = [{"stage": "lens", "passed": True, "lanes": []}]
+    with pytest.raises(SystemExit):
+        modal_app.main("pilot,lens", ref="main")
+
+
+def test_main_refuses_an_unknown_stage_before_reaching_modal(modal_app):
+    with pytest.raises(ValueError, match="unknown stage"):
+        modal_app.main("pilot,nope")
+    assert modal_app.conduct.remote_calls == []
+
+
+def test_lanes_reload_the_volume_then_commit_through_the_runner(modal_app, monkeypatch):
+    seen = []
+    fake_stages = types.SimpleNamespace(run_lane=lambda steps, repo, save: seen.append((steps, repo, save)) or [])
+    monkeypatch.setattr(modal_app, "checkout", lambda commit: fake_stages)
+    steps = [stages.Step(("scripts/run.py",)).as_dict()]
+    modal_app.gpu_lane.raw(COMMIT, steps)
+    modal_app.cpu_lane.raw(COMMIT, steps)
+    assert modal_app.volume.events == ["reload", "reload"]
+    assert seen[0][0] == steps and seen[0][1] == modal_app.REPO_DIR
+    seen[0][2]()
+    assert modal_app.volume.events[-1] == "commit"
+
+
+def test_the_conductor_sends_gpu_and_cpu_lanes_to_their_workers(modal_app, monkeypatch):
+    monkeypatch.setattr(modal_app, "checkout", lambda commit: stages)
+    plan = []
+    for stage in stages.stages_named("freeze,heldout"):
+        plan.append(stage.as_dict())
+    modal_app.conduct.raw(COMMIT, plan)
+    assert len(modal_app.cpu_lane.spawned) == 2 and len(modal_app.gpu_lane.spawned) == 0
+    # the fake lanes return no results, so the freeze stage fails and heldout never starts
+    assert modal_app.cpu_lane.spawned[0][0] == COMMIT
+
+
+class FlakyCall:
+    """a spawned call whose first few get() calls lose the connection"""
+
+    def __init__(self, drops):
+        self.drops = drops
+        self.asked = 0
+
+    def get(self):
+        self.asked += 1
+        if self.asked <= self.drops:
+            raise FakeConnectionError("Deadline exceeded")
+        return [{"step": "x", "status": "ok"}]
+
+
+def test_a_lane_is_asked_again_after_a_dropped_connection(modal_app, monkeypatch):
+    monkeypatch.setattr(modal_app, "RECONNECT_PAUSE", 0.0)
+    call = FlakyCall(drops=2)
+    assert modal_app.Lane(call).get() == [{"step": "x", "status": "ok"}]
+    assert call.asked == 3
+
+
+def test_a_lane_that_stays_unreachable_still_fails(modal_app, monkeypatch):
+    monkeypatch.setattr(modal_app, "RECONNECT_PAUSE", 0.0)
+    call = FlakyCall(drops=modal_app.RECONNECTS + 1)
+    with pytest.raises(FakeConnectionError):
+        modal_app.Lane(call).get()
+    assert call.asked == modal_app.RECONNECTS + 1
+
+
+def test_checkout_moves_a_clone_to_the_asked_commit(modal_app, monkeypatch, tmp_path):
+    older = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD~1"], capture_output=True, text=True,
+                           check=True).stdout.strip()
+    monkeypatch.setattr(modal_app, "REPO_URL", str(ROOT))
+    monkeypatch.setattr(modal_app, "REPO_DIR", str(tmp_path / "repo"))
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    module = modal_app.checkout(older)
+    head = subprocess.run(["git", "-C", str(tmp_path / "repo"), "rev-parse", "HEAD"], capture_output=True, text=True,
+                          check=True).stdout.strip()
+    assert head == older and hasattr(module, "run_lane")
+    # a second call at the same commit keeps the clone
+    modal_app.checkout(older)
+    assert sys.path.count(str(tmp_path / "repo")) == 1
