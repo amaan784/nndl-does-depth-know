@@ -2,15 +2,18 @@
 
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from ddk import stages
 from ddk.config import load_config
+from ddk.stages import Step
 
 ROOT = Path(__file__).resolve().parents[1]
 # a run or features folder of the test split, with or without a limit or the tuned lens
@@ -184,3 +187,157 @@ def test_the_plan_printer_lists_commands_and_refuses_a_bad_name():
     assert shown.returncode == 0 and "scripts/select_detector.py" in shown.stdout
     refused = subprocess.run([sys.executable, "-m", "ddk.stages", "nope"], cwd=ROOT, capture_output=True, text=True)
     assert refused.returncode == 2 and "unknown stage nope" in refused.stderr
+
+
+class FakeProcess:
+    """a process that times out `waits` times before it exits with `code`"""
+
+    def __init__(self, code, waits):
+        self.code = code
+        self.waits = waits
+
+    def wait(self, timeout):
+        if self.waits:
+            self.waits -= 1
+            raise subprocess.TimeoutExpired("python", timeout)
+        return self.code
+
+
+def fake_popen(outcomes, calls):
+    def popen(argv, cwd, env):
+        calls.append({"argv": argv, "cwd": cwd, "env": env})
+        code, waits = outcomes.pop(0)
+        return FakeProcess(code, waits)
+
+    return popen
+
+
+def test_run_lane_saves_while_a_step_runs_and_after_each_step(tmp_path):
+    saves = []
+    calls = []
+    steps = [Step(("scripts/a.py", "--x", "1"), env=(("DDK_LENS_DIR", "/vol/lens/q"),)).as_dict(),
+             Step(("scripts/b.py",)).as_dict()]
+    results = stages.run_lane(steps, str(tmp_path), lambda: saves.append(1), popen=fake_popen([(0, 2), (0, 0)], calls),
+                              log=quiet)
+    statuses = []
+    for result in results:
+        statuses.append(result["status"])
+    assert statuses == ["ok", "ok"] and stages.lane_passed(steps, results)
+    # two saves while the first step runs, then one after each step
+    assert len(saves) == 4
+    assert calls[0]["argv"] == [sys.executable, "scripts/a.py", "--x", "1"] and calls[0]["cwd"] == str(tmp_path)
+    assert calls[0]["env"]["DDK_LENS_DIR"] == "/vol/lens/q" and calls[0]["env"]["PYTHONPATH"] == str(tmp_path)
+    # a step's env does not leak into the next step
+    assert calls[1]["env"].get("DDK_LENS_DIR") == os.environ.get("DDK_LENS_DIR")
+
+
+def test_run_lane_skips_done_steps_and_stops_at_a_missing_input(tmp_path):
+    done = tmp_path / "lens_meta.json"
+    done.write_text("{}")
+    frozen = tmp_path / "frozen_config.yaml"
+    calls = []
+    steps = [Step(("scripts/train_lens.py",), done_if=str(done)).as_dict(),
+             Step(("scripts/run.py",), requires=(str(done), str(frozen))).as_dict(),
+             Step(("scripts/never.py",)).as_dict()]
+    results = stages.run_lane(steps, str(tmp_path), lambda: None, popen=fake_popen([], calls), log=quiet)
+    assert results[0]["status"] == "skipped"
+    assert results[1]["status"] == "missing" and results[1]["missing"] == [str(frozen)]
+    assert len(results) == 2 and calls == []
+    assert not stages.lane_passed(steps, results)
+
+
+def test_run_lane_stops_at_the_first_failed_step(tmp_path):
+    calls = []
+    steps = [Step(("scripts/a.py",)).as_dict(), Step(("scripts/b.py",)).as_dict()]
+    results = stages.run_lane(steps, str(tmp_path), lambda: None, popen=fake_popen([(1, 0), (0, 0)], calls), log=quiet)
+    assert len(results) == 1 and results[0]["status"] == "failed" and results[0]["returncode"] == 1
+    assert len(calls) == 1 and not stages.lane_passed(steps, results)
+
+
+class Handle:
+    def __init__(self, results=None, error=None):
+        self.results = results
+        self.error = error
+
+    def get(self):
+        if self.error:
+            raise self.error
+        return self.results
+
+
+def plan_of(*stage_lanes):
+    """a plan whose steps are named by their first argument, one stage per list of lanes"""
+    plan = []
+    for number, lanes in enumerate(stage_lanes):
+        stage_lanes_steps = []
+        for lane in lanes:
+            steps = []
+            for name in lane:
+                steps.append(Step((name,)).as_dict())
+            stage_lanes_steps.append(steps)
+        plan.append({"name": f"stage{number}", "gpu": number == 0, "lanes": stage_lanes_steps})
+    return plan
+
+
+def outcome(steps, failing):
+    results = []
+    for step in steps:
+        name = step["argv"][0]
+        results.append({"step": name, "status": "failed" if name in failing else "ok"})
+        if name in failing:
+            break
+    return results
+
+
+def test_conduct_runs_a_stage_s_lanes_together_and_stops_after_a_failed_stage():
+    spawned = []
+
+    def spawn(gpu, steps):
+        spawned.append((gpu, steps[0]["argv"][0]))
+        return Handle(outcome(steps, {"bad"}))
+
+    plan = plan_of([["a1", "a2"], ["b1"]], [["bad", "after"], ["c1"]], [["never"]])
+    report = stages.conduct(plan, spawn, log=quiet)
+    passed = []
+    for stage in report:
+        passed.append(stage["passed"])
+    assert passed == [True, False]
+    # both lanes of the failed stage ran, and the third stage never started
+    assert spawned == [(True, "a1"), (True, "b1"), (False, "bad"), (False, "c1")]
+    lines = stages.report_lines(report)
+    assert "stage stage1: FAILED" in lines and "  lane 1: failed: bad" in lines
+
+
+def test_conduct_records_a_lane_whose_container_failed():
+    def spawn(gpu, steps):
+        if steps[0]["argv"][0] == "lost":
+            return Handle(error=RuntimeError("container lost"))
+        return Handle(outcome(steps, set()))
+
+    report = stages.conduct(plan_of([["lost"], ["fine"]]), spawn, log=quiet)
+    assert not report[0]["passed"]
+    assert report[0]["lanes"][0][0]["status"] == "error" and "container lost" in report[0]["lanes"][0][0]["error"]
+    assert report[0]["lanes"][1][0]["status"] == "ok"
+
+
+def fake_ls_remote(listing, calls):
+    def run(argv, capture_output, text, check):
+        calls.append(argv)
+        return SimpleNamespace(stdout=listing)
+
+    return run
+
+
+def test_resolve_commit_prefers_a_branch_over_a_tag_of_the_same_name():
+    calls = []
+    listing = "b" * 40 + "\trefs/tags/main\n" + "a" * 40 + "\trefs/heads/main\n"
+    assert stages.resolve_commit("main", "repo-url", run=fake_ls_remote(listing, calls)) == "a" * 40
+    assert calls == [["git", "ls-remote", "repo-url", "main"]]
+
+
+def test_resolve_commit_keeps_a_full_commit_and_refuses_an_unknown_ref():
+    calls = []
+    assert stages.resolve_commit("c" * 40, "repo-url", run=fake_ls_remote("", calls)) == "c" * 40
+    assert calls == []
+    with pytest.raises(ValueError, match="Push it first"):
+        stages.resolve_commit("amaan/unpushed", "repo-url", run=fake_ls_remote("", calls))

@@ -7,6 +7,11 @@ a lane is a list of steps that run one after another in one container. each step
 
 from __future__ import annotations
 
+import os
+import re
+import subprocess
+import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -347,6 +352,124 @@ def describe(stage: Stage) -> str:
         for step in lane:
             lines.append(f"  lane {number}: python {' '.join(step.argv)}")
     return "\n".join(lines)
+
+
+def missing_paths(paths: list[str]) -> list[str]:
+    missing = []
+    for path in paths:
+        if not os.path.exists(path):
+            missing.append(path)
+    return missing
+
+
+def run_lane(steps: list[dict], repo_dir: str, save, commit_every: float = 300.0, popen=subprocess.Popen,
+             log=print) -> list[dict]:
+    """run a lane's steps in order and stop at the first that fails or misses an input
+
+    save() commits the volume. it runs every commit_every seconds and after each step,
+    so a lost container resumes from the runner's last checkpoint
+    """
+    results = []
+    for step in steps:
+        label = "python " + " ".join(step["argv"])
+        done_if = step.get("done_if")
+        if done_if and os.path.exists(done_if):
+            log(f"skipped, {done_if} already exists: {label}")
+            results.append({"step": label, "status": "skipped"})
+            continue
+        missing = missing_paths(step["requires"])
+        if missing:
+            log(f"not started, missing {', '.join(missing)}: {label}")
+            results.append({"step": label, "status": "missing", "missing": missing})
+            break
+        env = dict(os.environ)
+        env.update(step["env"])
+        env["PYTHONPATH"] = repo_dir
+        log(f"started: {label}")
+        started = time.monotonic()
+        process = popen([sys.executable, *step["argv"]], cwd=repo_dir, env=env)
+        code = None
+        while code is None:
+            try:
+                code = process.wait(timeout=commit_every)
+            except subprocess.TimeoutExpired:
+                save()
+        save()
+        minutes = round((time.monotonic() - started) / 60, 1)
+        status = "ok" if code == 0 else "failed"
+        log(f"{status} after {minutes} min with exit code {code}: {label}")
+        results.append({"step": label, "status": status, "returncode": code, "minutes": minutes})
+        if code != 0:
+            break
+    return results
+
+
+def lane_passed(steps: list[dict], results: list[dict]) -> bool:
+    if len(results) != len(steps):
+        return False
+    for result in results:
+        if result["status"] not in ("ok", "skipped"):
+            return False
+    return True
+
+
+def conduct(plan: list[dict], spawn, log=print) -> list[dict]:
+    """run the stages in order, each stage's lanes side by side, and stop after a failed stage
+
+    spawn(gpu, steps) starts one lane and returns a handle whose get() waits for its results
+    """
+    report = []
+    for stage in plan:
+        handles = []
+        for steps in stage["lanes"]:
+            handles.append((steps, spawn(stage["gpu"], steps)))
+        lanes = []
+        passed = True
+        for steps, handle in handles:
+            try:
+                results = handle.get()
+            except Exception as error:
+                # a lane whose container failed on every retry, the others still finish
+                results = [{"step": "lane", "status": "error", "error": repr(error)}]
+            lanes.append(results)
+            if not lane_passed(steps, results):
+                passed = False
+        report.append({"stage": stage["name"], "passed": passed, "lanes": lanes})
+        log(f"stage {stage['name']} {'passed' if passed else 'failed'}")
+        if not passed:
+            break
+    return report
+
+
+def report_lines(report: list[dict]) -> list[str]:
+    lines = []
+    for stage in report:
+        lines.append(f"stage {stage['stage']}: {'passed' if stage['passed'] else 'FAILED'}")
+        for number, results in enumerate(stage["lanes"], start=1):
+            for result in results:
+                extra = ""
+                if result.get("missing"):
+                    extra = f" (missing {', '.join(result['missing'])})"
+                if result.get("error"):
+                    extra = f" ({result['error']})"
+                lines.append(f"  lane {number}: {result['status']}{extra}: {result['step']}")
+    return lines
+
+
+def resolve_commit(ref: str, repo_url: str, run=subprocess.run) -> str:
+    """a branch or tag on the remote to its commit, so every worker checks out the same code"""
+    if re.fullmatch(r"[0-9a-f]{40}", ref):
+        return ref
+    listing = run(["git", "ls-remote", repo_url, ref], capture_output=True, text=True, check=True).stdout
+    found = {}
+    for line in listing.splitlines():
+        commit, name = line.split("\t")
+        found[name] = commit
+    # a branch wins over a tag of the same name
+    for name in (f"refs/heads/{ref}", f"refs/tags/{ref}", ref):
+        if name in found:
+            return found[name]
+    raise ValueError(f"{ref} is not a branch or tag on {repo_url}. Push it first, the workers clone from there")
 
 
 def main(argv: list[str] | None = None) -> None:
