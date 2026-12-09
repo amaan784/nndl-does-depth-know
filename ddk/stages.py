@@ -151,3 +151,217 @@ def train_lens_step(model: Model) -> Step:
     argv = ("scripts/train_lens.py", "--config", config_path(f"{model.config}_fp16_pilot"), "--out", lens_dir(model))
     # a second training would replace the lens that earlier tuned runs were cached with
     return Step(argv, done_if=lens_meta(model))
+
+
+def features_step(config: str, tuned: bool, requires: tuple[str, ...] = ()) -> Step:
+    """features of one run, with a tuned run's entropies from its logit run"""
+    logit_run = run_id(config)
+    if not tuned:
+        argv = ("scripts/build_features.py", "--run-dir", f"{OUTPUTS}/{logit_run}",
+                "--out-dir", f"{FEATURES}/{logit_run}")
+        return Step(argv, requires + (manifest(logit_run),))
+    tuned_run = run_id(config, tuned=True)
+    argv = ("scripts/build_features.py", "--run-dir", f"{OUTPUTS}/{tuned_run}",
+            "--entropy-run-dir", f"{OUTPUTS}/{logit_run}", "--out-dir", f"{FEATURES}/{tuned_run}")
+    return Step(argv, requires + (manifest(tuned_run), manifest(logit_run)))
+
+
+def features_pair(config: str, requires: tuple[str, ...] = ()) -> tuple[Step, Step]:
+    return features_step(config, False, requires), features_step(config, True, requires)
+
+
+def pilot_report_step(run: str) -> Step:
+    argv = ("scripts/pilot_report.py", "--run-dir", f"{OUTPUTS}/{run}", "--features-dir", f"{FEATURES}/{run}",
+            "--out-dir", f"{REPORTS}/pilot/{run}")
+    return Step(argv, (features_meta(run),))
+
+
+def freeze_step(model: Model) -> Step:
+    """select on the fit and val features of the tuned-lens runs, the plan's main path"""
+    fit_run = run_id(f"{model.config}_fp16_fit", tuned=True)
+    val_run = run_id(f"{model.config}_fp16_val", tuned=True)
+    out_dir = f"{FROZEN}/{model.key}"
+    argv = ("scripts/select_detector.py", "--fit-dir", f"{FEATURES}/{fit_run}", "--val-dir", f"{FEATURES}/{val_run}",
+            "--out-dir", out_dir, "--seed", str(FREEZE_SEED))
+    # never freeze twice, since held-out runs may already have used the first freeze
+    return Step(argv, (features_meta(fit_run), features_meta(val_run)), done_if=frozen_config(model))
+
+
+def semantic_run() -> str:
+    return run_id("qwen_sample10_test", limit=SEMANTIC_LIMIT, no_cache=True)
+
+
+def score_step(config: str) -> Step:
+    """score a qwen test run with the frozen qwen detector, saved next to its features"""
+    run = run_id(config, tuned=True)
+    argv = ("scripts/score.py", "--frozen", frozen_config(QWEN), "--features-dir", f"{FEATURES}/{run}",
+            "--out", f"{FEATURES}/{run}/heldout_scores.parquet")
+    return Step(argv, frozen_configs() + (features_meta(run),))
+
+
+def main_table_step() -> Step:
+    frozen = frozen_configs()
+    argv = ["scripts/main_table.py"]
+    needed = list(frozen)
+    for model in MODELS:
+        test_run = run_id(f"{model.config}_fp16_test", tuned=True)
+        argv.extend(["--run", model.config, frozen_config(model), f"{FEATURES}/{test_run}"])
+        needed.append(features_meta(test_run))
+    argv.extend(["--semantic", QWEN.config, semantic_parquet(), "--out-dir", MAIN_TABLE])
+    needed.append(semantic_parquet())
+    return Step(tuple(argv), tuple(needed))
+
+
+def semantic_parquet() -> str:
+    return f"{SEMANTIC}/{QWEN.key}/semantic_entropy.parquet"
+
+
+def semantic_step() -> Step:
+    run = semantic_run()
+    argv = ("scripts/semantic_entropy.py", "--run-dir", f"{OUTPUTS}/{run}", "--out-dir", f"{SEMANTIC}/{QWEN.key}")
+    return Step(argv, frozen_configs() + (manifest(run),), done_if=semantic_parquet())
+
+
+def per_model(make) -> tuple[tuple[Step, ...], ...]:
+    """one lane per model, each holding the steps make(model) returns"""
+    lanes = []
+    for model in MODELS:
+        lanes.append(tuple(make(model)))
+    return tuple(lanes)
+
+
+def build_stages() -> tuple[Stage, ...]:
+    """every stage in the order to run them, with run ids read from the configs"""
+    frozen = frozen_configs()
+    stages = []
+    stages.append(Stage("check", False, ((Step(("-m", "pytest", "-q")),),), "the fast test suite in the worker image"))
+    smoke = run_step("qwen_fp16_pilot", limit=SMOKE_LIMIT, output_dir=SMOKE)
+    stages.append(Stage("smoke", True, ((smoke,),), "a 10-question qwen run, kept apart from the real runs"))
+    stages.append(Stage("lens", True, per_model(lambda model: [train_lens_step(model)]), "one tuned lens per model"))
+    gpu_tests = Step(("-m", "pytest", "-q", "-s", "-m", "gpu", "tests/test_modes_gpu.py"), (lens_meta(QWEN),),
+                     env=(("DDK_LENS_DIR", lens_dir(QWEN)),))
+    stages.append(Stage("gpu-check", True, ((gpu_tests,),), "the 8-bit, 4-bit and sampling checks on this gpu"))
+    stages.append(Stage("pilot", True, per_model(lambda model: run_pair(f"{model.config}_fp16_pilot")),
+                        "the 200-question pilot, logit then tuned lens"))
+    stages.append(Stage("pilot-gate", False, per_model(pilot_gate_steps), "pilot features and the pilot report"))
+    stages.append(Stage("dev", True, per_model(dev_run_steps), "fit and val runs, logit then tuned lens"))
+    stages.append(Stage("modes", True, mode_lanes(), "10-sample, 8-bit and 4-bit qwen runs on pilot, fit and val"))
+    handoff = Step(("scripts/check_handoff.py", "--root", OUTPUTS, "--recompute", str(HANDOFF_RECOMPUTE)))
+    stages.append(Stage("handoff", True, ((handoff,),), "adit's handoff check on every finished run"))
+    audit = Step(("scripts/audit.py", "sample", "--root", OUTPUTS, "--out", f"{AUDIT}/audit.csv"),
+                 done_if=f"{AUDIT}/audit.csv")
+    stages.append(Stage("audit", False, ((audit,),), "the 100 strict failures to label, from fit and val"))
+    stages.append(Stage("features", False, per_model(dev_feature_steps), "fit and val features for both lenses"))
+    stages.append(Stage("freeze", False, per_model(lambda model: [freeze_step(model)]),
+                        "select on val and freeze, once per model"))
+    stages.append(Stage("heldout", True, heldout_lanes(frozen), "test runs, and the 10-sample qwen subset run"))
+    stages.append(Stage("precision", True, precision_lanes(frozen), "8-bit and 4-bit qwen test runs"))
+    stages.append(Stage("test-features", False,
+                        per_model(lambda model: features_pair(f"{model.config}_fp16_test", frozen)),
+                        "test features for both lenses"))
+    stages.append(Stage("semantic", True, ((semantic_step(),),), "semantic entropy on the 500 qwen subset questions"))
+    stages.append(Stage("main-table", False, ((main_table_step(),),), "the held-out main table"))
+    stages.append(Stage("precision-scores", False, precision_score_lanes(frozen),
+                        "frozen qwen scores on the fp16, 8-bit and 4-bit test runs"))
+    return tuple(stages)
+
+
+def pilot_gate_steps(model: Model) -> list[Step]:
+    config = f"{model.config}_fp16_pilot"
+    logit_features, tuned_features = features_pair(config)
+    return [logit_features, pilot_report_step(run_id(config)),
+            tuned_features, pilot_report_step(run_id(config, tuned=True))]
+
+
+def dev_run_steps(model: Model) -> list[Step]:
+    steps = []
+    for split in ("fit", "val"):
+        steps.extend(run_pair(f"{model.config}_fp16_{split}"))
+    return steps
+
+
+def dev_feature_steps(model: Model) -> list[Step]:
+    steps = []
+    for split in ("fit", "val"):
+        steps.extend(features_pair(f"{model.config}_fp16_{split}"))
+    return steps
+
+
+def mode_lanes() -> tuple[tuple[Step, ...], ...]:
+    """the 10-sample runs use both lenses, and quantized runs the logit lens only, as in colab"""
+    sampled = []
+    int8 = []
+    int4 = []
+    for split in ("pilot", "fit", "val"):
+        sampled.extend(run_pair(f"qwen_sample10_{split}"))
+        int8.append(run_step(f"qwen_int8_{split}"))
+        int4.append(run_step(f"qwen_int4_{split}"))
+    return tuple(sampled), tuple(int8), tuple(int4)
+
+
+def heldout_lanes(frozen: tuple[str, ...]) -> tuple[tuple[Step, ...], ...]:
+    lanes = list(per_model(lambda model: run_pair(f"{model.config}_fp16_test", frozen)))
+    lanes.append((run_step("qwen_sample10_test", limit=SEMANTIC_LIMIT, no_cache=True, requires=frozen),))
+    return tuple(lanes)
+
+
+def precision_lanes(frozen: tuple[str, ...]) -> tuple[tuple[Step, ...], ...]:
+    """the frozen detector reads tuned-lens features, so these runs use the fp16 tuned lens too"""
+    return run_pair("qwen_int8_test", frozen), run_pair("qwen_int4_test", frozen)
+
+
+def precision_score_lanes(frozen: tuple[str, ...]) -> tuple[tuple[Step, ...], ...]:
+    lanes = [(score_step("qwen_fp16_test"),)]
+    for precision in ("int8", "int4"):
+        config = f"qwen_{precision}_test"
+        lanes.append(features_pair(config, frozen) + (score_step(config),))
+    return tuple(lanes)
+
+
+def stages_named(names: str) -> list[Stage]:
+    """the stages in a comma-separated list, or all, in plan order whatever the given order"""
+    wanted = set()
+    for name in names.split(","):
+        if name.strip():
+            wanted.add(name.strip())
+    if not wanted:
+        raise ValueError("name at least one stage")
+    chosen = []
+    known = []
+    for stage in build_stages():
+        known.append(stage.name)
+        if stage.name in wanted or wanted == {"all"}:
+            chosen.append(stage)
+    if wanted == {"all"}:
+        return chosen
+    unknown = sorted(wanted - set(known))
+    if unknown:
+        raise ValueError(f"unknown stage {', '.join(unknown)}. The stages, in order: {', '.join(known)}")
+    return chosen
+
+
+def describe(stage: Stage) -> str:
+    kind = "gpu" if stage.gpu else "cpu"
+    lines = [f"stage {stage.name} ({kind}, {len(stage.lanes)} lane(s) side by side): {stage.about}"]
+    for number, lane in enumerate(stage.lanes, start=1):
+        for step in lane:
+            lines.append(f"  lane {number}: python {' '.join(step.argv)}")
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> None:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="print the commands of the named stages")
+    parser.add_argument("stages", help="comma-separated stage names, or all")
+    args = parser.parse_args(argv)
+    try:
+        chosen = stages_named(args.stages)
+    except ValueError as error:
+        parser.error(str(error))
+    for stage in chosen:
+        print(describe(stage))
+
+
+if __name__ == "__main__":
+    main()
