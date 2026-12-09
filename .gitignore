@@ -186,6 +186,8 @@ Does Depth Know_*.pdf
 
 # Run outputs, caches, and model artifacts (large; live on Drive)
 outputs/
+# downloads from the ddk-outputs modal volume
+modal_results/
 runs/
 checkpoints/
 lens_checkpoints/

@@ -20,5 +20,5 @@
 
 - `data/splits.csv` is fixed. Test IDs never inform fitting, selection or grading rules.
 - Every run records seed, model and tokenizer revision, dataset revision, precision and cache schema version.
-- Code runs on CUDA (Colab) and MPS (Mac). 8-bit and 4-bit loading is CUDA-only and fails early elsewhere.
-- Large outputs (parquet caches, lens checkpoints) live on Drive, not in git.
+- Code runs on CUDA (Colab or Modal) and MPS (Mac). 8-bit and 4-bit loading is CUDA-only and fails early elsewhere.
+- Large outputs (parquet caches, lens checkpoints) live on Drive or the `ddk-outputs` Modal volume, not in git.
