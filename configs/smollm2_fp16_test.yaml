@@ -1,0 +1,14 @@
+run_id: smollm2-1.7b_fp16_test
+model:
+  name: HuggingFaceTB/SmolLM2-1.7B-Instruct
+  revision: 31b70e2e869a7173562077fd711b654946d38674
+  precision: fp16
+data:
+  split: test
+decoding:
+  max_new_tokens: 32
+  do_sample: false
+seed: 0
+device: auto            # cuda on Colab, mps on Mac
+batch_size: 8           # fixed per run: fp16 outputs depend on batch composition
+checkpoint_every: 500
