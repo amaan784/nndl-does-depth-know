@@ -151,6 +151,17 @@ def test_done_markers_are_the_files_their_scripts_write_last():
     assert parquet < semantic_code.index('out / "semantic_entropy_meta.json"')
 
 
+def test_each_sampled_run_has_its_own_lane_and_quantized_runs_share_one():
+    modes = stages.stages_named("modes")[0]
+    sizes = []
+    for lane in modes.lanes:
+        sizes.append(len(lane))
+    # six 10-sample runs alone, then the 8-bit and the 4-bit lanes of three runs each
+    assert sizes == [1, 1, 1, 1, 1, 1, 3, 3]
+    for lane in modes.lanes[:6]:
+        assert "qwen_sample10_" in value_after(lane[0], "--config")
+
+
 def test_test_split_stages_come_after_the_freeze():
     names = []
     for stage in stages.build_stages():

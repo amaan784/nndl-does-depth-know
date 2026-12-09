@@ -302,15 +302,22 @@ def dev_feature_steps(model: Model) -> list[Step]:
 
 
 def mode_lanes() -> tuple[tuple[Step, ...], ...]:
-    """the 10-sample runs use both lenses, and quantized runs the logit lens only, as in colab"""
-    sampled = []
+    """the 10-sample runs use both lenses, and quantized runs the logit lens only, as in colab
+
+    each 10-sample run gets its own lane. a fit or val one takes about 44 minutes on an l4,
+    so six in one lane would take over three hours
+    """
+    lanes = []
     int8 = []
     int4 = []
     for split in ("pilot", "fit", "val"):
-        sampled.extend(run_pair(f"qwen_sample10_{split}"))
+        for step in run_pair(f"qwen_sample10_{split}"):
+            lanes.append((step,))
         int8.append(run_step(f"qwen_int8_{split}"))
         int4.append(run_step(f"qwen_int4_{split}"))
-    return tuple(sampled), tuple(int8), tuple(int4)
+    lanes.append(tuple(int8))
+    lanes.append(tuple(int4))
+    return tuple(lanes)
 
 
 def handoff_step(runs: list[str], requires: tuple[str, ...] = ()) -> Step:

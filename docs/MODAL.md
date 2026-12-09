@@ -88,7 +88,30 @@ modal run --detach modal_app.py --stage precision,precision-scores
 
 - Read the pilot report before the second group. A weak pilot result is still a valid result.
 - Label and summarize the audit before the third group, so the lenient rule is frozen before test is graded. See below.
-- Stages run in plan order, whatever order `--stage` lists them in. `--stage all` runs every stage, but one call's conductor stops after 24 hours, and `modes` alone is long. Run a group again to resume it. A finished run loads its model, sees it is complete and stops.
+- Stages run in plan order, whatever order `--stage` lists them in. `--stage all` runs every stage, but one call's conductor stops after 24 hours. Run a group again to resume it. A finished run loads its model, sees it is complete and stops.
+
+## Measured times
+
+From the full run on December 9, 2026, at commit 8c374ff, one L4 per lane. Each time includes loading the model. A stage takes as long as its longest lane.
+
+| Stage | Step | Minutes |
+|---|---|---|
+| `check` | the fast suite in the worker image | 2.0 |
+| `smoke` | 10 Qwen questions | 0.4 |
+| `lens` | the Qwen lens, the SmolLM2 lens | 7.7, 3.7 |
+| `gpu-check` | 8-bit, 4-bit and sampling checks with the tuned lens | 4.0 |
+| `pilot` | one 200-question run, Qwen and SmolLM2 | 1.2 to 1.3, 0.8 |
+| `dev` | one 1,000-question run, Qwen and SmolLM2 | 5.0 to 5.2, 3.0 to 3.1 |
+| `modes` | one 10-sample run on pilot, on fit or val | 8.9 to 9.1, 43.0 to 44.0 |
+| `modes` | 8-bit on pilot, on fit or val | 2.3, 9.8 to 9.9 |
+| `modes` | 4-bit on pilot, on fit or val | 1.5, 5.9 to 6.0 |
+| `heldout` | one 3,000-question run, Qwen and SmolLM2 | 14.2 to 14.3, 8.4 to 8.5 |
+| `heldout` | 10 samples on the first 500 test questions, no cache | 1.5 |
+| `precision` | one 3,000-question run, 8-bit and 4-bit | 21.9, 16.7 to 17.0 |
+| `semantic` | NLI clustering on the 500-question subset | 8.1 |
+| CPU stages | each features, freeze, score, audit or main table step | 0.4 or less |
+
+The 10-sample runs each have their own lane, so `modes` takes about 45 minutes. In one lane they took over three hours.
 
 ## Following and downloading
 
