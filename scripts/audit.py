@@ -62,6 +62,8 @@ def main() -> None:
         except ValueError as e:
             sys.exit(str(e))
         df, meta = sample_failures([pd.read_parquet(r / "answers.parquet") for r in runs])
+        # the folder may not exist yet, as on a fresh modal volume
+        out.parent.mkdir(parents=True, exist_ok=True)
         df.to_csv(out, index=False)
         meta_path(out).write_text(json.dumps(meta, indent=2) + "\n")
         print(f"wrote {len(df)} failures from {meta['runs']} to {out} and {meta_path(out)}")
@@ -76,7 +78,9 @@ def main() -> None:
             print("\n".join(problems[:20]))
             sys.exit(f"{len(problems)} problems in {audit}")
         summary = summarize(df, meta)
-        Path(args.out).write_text(json.dumps(summary, indent=2) + "\n")
+        summary_path = Path(args.out)
+        summary_path.parent.mkdir(parents=True, exist_ok=True)
+        summary_path.write_text(json.dumps(summary, indent=2) + "\n")
         print(json.dumps(summary, indent=2))
 
 
