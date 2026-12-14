@@ -1,0 +1,120 @@
+{
+  "n": 100,
+  "labels": {
+    "clear_error": 84,
+    "paraphrase": 10,
+    "ambiguous": 6
+  },
+  "per_model": {
+    "qwen2.5-1.5b": {
+      "labels": {
+        "clear_error": 42,
+        "paraphrase": 5,
+        "ambiguous": 3
+      },
+      "paraphrase_share": {
+        "k": 5,
+        "n": 50,
+        "rate": 0.1,
+        "wilson95": [
+          0.0435,
+          0.2136
+        ]
+      },
+      "paraphrase_share_weighted": 0.0997,
+      "lenient_recall": {
+        "k": 1,
+        "n": 5,
+        "rate": 0.2,
+        "wilson95": [
+          0.0362,
+          0.6245
+        ]
+      }
+    },
+    "smollm2-1.7b": {
+      "labels": {
+        "clear_error": 42,
+        "paraphrase": 5,
+        "ambiguous": 3
+      },
+      "paraphrase_share": {
+        "k": 5,
+        "n": 50,
+        "rate": 0.1,
+        "wilson95": [
+          0.0435,
+          0.2136
+        ]
+      },
+      "paraphrase_share_weighted": 0.0998,
+      "lenient_recall": {
+        "k": 2,
+        "n": 5,
+        "rate": 0.4,
+        "wilson95": [
+          0.1176,
+          0.7693
+        ]
+      }
+    }
+  },
+  "lenient_recall": {
+    "k": 3,
+    "n": 10,
+    "rate": 0.3,
+    "wilson95": [
+      0.1078,
+      0.6032
+    ]
+  },
+  "lenient_precision": {
+    "k": 3,
+    "n": 4,
+    "rate": 0.75,
+    "wilson95": [
+      0.3006,
+      0.9544
+    ]
+  },
+  "lenient_credited_by_label": {
+    "clear_error": 1,
+    "paraphrase": 3,
+    "ambiguous": 0
+  },
+  "lenient_regrade_changed": [],
+  "same_question_both_models": 2,
+  "strata": {
+    "qwen2.5-1.5b/fit": {
+      "answers": 1000,
+      "strict_failures": 695,
+      "lenient_only": 23
+    },
+    "qwen2.5-1.5b/val": {
+      "answers": 1000,
+      "strict_failures": 673,
+      "lenient_only": 20
+    },
+    "smollm2-1.7b/fit": {
+      "answers": 1000,
+      "strict_failures": 720,
+      "lenient_only": 15
+    },
+    "smollm2-1.7b/val": {
+      "answers": 1000,
+      "strict_failures": 706,
+      "lenient_only": 14
+    }
+  },
+  "runs": [
+    "qwen25-1.5b_fp16_fit",
+    "qwen25-1.5b_fp16_val",
+    "smollm2-1.7b_fp16_fit",
+    "smollm2-1.7b_fp16_val"
+  ],
+  "sample_sha256": "827f3c3be75b94333a13f8166e11deba188277f65dd7d811681fcb7d112f4d4a",
+  "grader_version": "v2",
+  "grader_behavior_sha256": "d9ee91306d237aa0a773c27b5ce5866d4fcad05f552814ffced94245383e2ac7",
+  "seed": 20261205,
+  "notes": "Shares are over strict failures. Weighted shares reweight the equal-size strata by their failure counts. Lenient precision has few credited rows, see k and n, and ambiguous rows count against it."
+}

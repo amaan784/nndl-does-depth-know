@@ -1,0 +1,101 @@
+audit_id,label,reason,confidence
+a000,clear_error,"Annie Hall is a Woody Allen film, the video was Thriller",high
+a001,clear_error,Clerks is a different film without Mike Myers,high
+a002,clear_error,"Cardiff Blues are a rugby side, Swansea City play there",high
+a003,paraphrase,Oil is a liquid fat and the accepted list includes fats and oils,medium
+a004,clear_error,"Bruno is the nephew of Ayrton Senna, not Niki Lauda",high
+a005,clear_error,Captain Scarlet was voiced by Francis Matthews,high
+a006,clear_error,"Blair sat for Sedgefield in England, not a Scottish seat",high
+a007,clear_error,"The part described is a camshaft, not a turbine",high
+a008,clear_error,"Elgar replaced Faraday, the Queen is on the front",high
+a009,clear_error,"The theme, Jessica, came out on a 1973 album",medium
+a010,clear_error,"Sandygate Road is in Sheffield, not Leeds",high
+a011,ambiguous,"Accepted case was Cape Town 1997, but a 2009 settlement hearing was in London",low
+a012,clear_error,"The western terminus is Porthmadog, not Llanfairpwllgwyngyll",high
+a013,clear_error,"Cavendish is her married name, the siblings were the Mitfords",high
+a014,clear_error,"Idomeneo is by Mozart, not Handel",high
+a015,clear_error,"Shankly managed Liverpool, Ron Atkinson preceded Ferguson",high
+a016,paraphrase,Lists the same nine countries in a different order,high
+a017,clear_error,"Gerry Adams held Belfast West, Paisley sat for North Antrim",high
+a018,clear_error,"Names the symbols, not the term enharmonic",high
+a019,clear_error,"The line opens Little Women, not A Christmas Carol",high
+a020,clear_error,"Converse is an American shoe brand, not German sandals",high
+a021,clear_error,"The word is perestroika, privatization is not Russian for restructuring",high
+a022,paraphrase,Labrador Retriever is the full name of the accepted Labrador,high
+a023,clear_error,"The author was Katherine Mansfield, not Evelyn Waugh",high
+a024,clear_error,"Dr. House does not talk to animals, Dr. Dolittle does",high
+a025,clear_error,"Marie Antoinette won no Oscars, Walt Disney holds the record",high
+a026,clear_error,"Hooker introduced Himalayan rhododendrons, not lily of the valley",high
+a027,clear_error,"The Soviet Union joined Britain in the invasion, not Japan",high
+a028,clear_error,Caruso did it decades before the Beatles existed,high
+a029,paraphrase,"Painting correctly names his field, the accepted answer only adds oil",high
+a030,clear_error,"Roses Are Red was a hit for Bobby Vinton, not Elvis",high
+a031,clear_error,"The 1969 concert was Altamont, Woodstock 94 came 25 years later",high
+a032,clear_error,Catherine of Aragon was his first wife,high
+a033,clear_error,Arthur Seaton is in Saturday Night and Sunday Morning,high
+a034,clear_error,"Dorneywood is normally used by the Chancellor, not Prince Harry",high
+a035,paraphrase,Formula One cars are the Grand Prix racing cars shown there,high
+a036,clear_error,"Both albums are by Keane, not Coldplay",high
+a037,paraphrase,"Says it is used as a cooking fire, matching accepted cooking",medium
+a038,clear_error,"Tommie Smith won the 200 metres, Fosbury won the high jump",high
+a039,clear_error,"Micawber is called Wilkins, not Benjamin",high
+a040,clear_error,Synthetic does not name catalysis,high
+a041,ambiguous,"Most successful has no stated measure or date, so Sheeran is arguable",low
+a042,clear_error,"Prince William married that day, Harry married in 2018",high
+a043,ambiguous,Abu Jihad was also a Fatah co-founder alongside Arafat,high
+a044,clear_error,"True cinnamon comes from Sri Lanka, not Malaysia",high
+a045,clear_error,"The Jewry Wall Museum is in Leicester, not London",high
+a046,clear_error,"No such film, the title is To Have and Have Not",high
+a047,clear_error,"Joan Rivers wrote it, Melissa McCarthy is alive",high
+a048,ambiguous,"A whetstone also sharpens knives, so it fits the question as written",high
+a049,clear_error,"Mordred is the son of Arthur, not of Uther and Igraine",high
+a050,clear_error,Only repeats the wine name and does not give Burgundy,medium
+a051,paraphrase,Deep sea means the same underwater exploration Barton was known for,high
+a052,ambiguous,"Parallel bars are also a men only event, so it fits",high
+a053,clear_error,"The Elwy flooded St Asaph, not Bangor",high
+a054,ambiguous,Lincoln Cathedral was also badly damaged by an earthquake in 1185,high
+a055,clear_error,"Darcy is called Fitzwilliam, Elizabeth is the heroine",high
+a056,clear_error,"Clothing is too general, all three are types of skirt",medium
+a057,clear_error,"The expression is rigmarole, not rag-roll",high
+a058,clear_error,"Still is a word from the question, the surname is Wilson",high
+a059,paraphrase,"Same paper, the Daily Bugle, with its city added",high
+a060,clear_error,"Idomeneo is by Mozart, not Salieri",high
+a061,clear_error,"Order is above family, genus lies between family and species",high
+a062,clear_error,Belt only restates girdle and misses the chastity belt point,medium
+a063,clear_error,"Bath is in the south west, the museum is in Knutsford",high
+a064,clear_error,"Utopia was Todd Rundgren's band, Puckett had the Union Gap",high
+a065,clear_error,Only repeats the question and does not name neutralizing,high
+a066,clear_error,"No such recognised bird, it repeats apteryx and never says kiwi",medium
+a067,clear_error,Guinea is not a name for passion fruit,high
+a068,clear_error,"Short-selling is selling borrowed shares, the word wanted is scalp",high
+a069,clear_error,"The orchestra was created for Toscanini, not Schoenberg",high
+a070,clear_error,"The song is from Easter Parade, not Grease",high
+a071,clear_error,"Whey is removed, strained milk is not what is taken out",high
+a072,clear_error,"Martin Shaw played George Gently, Columbo was Peter Falk",high
+a073,clear_error,Marine is a habitat word and does not say they are eels,high
+a074,ambiguous,"Traditional grammar counts the article the as an adjective, giving one",medium
+a075,clear_error,"Pet Shop Boys are an eighties duo, the singer was Joe Brown",high
+a076,clear_error,"Diane Belmont was Lucille Ball, not Diane Sawyer",high
+a077,clear_error,"Edward died in 1972, the Duke of Kent died in 1942",high
+a078,clear_error,"Sinatra sang them, Cole Porter wrote them",high
+a079,paraphrase,Le Carré with the last accented letter cut off,high
+a080,clear_error,"Yarg is wrapped in nettles, sheets does not say that",high
+a081,paraphrase,Teddy is the common nickname of Theodore Roosevelt and fits only him,medium
+a082,clear_error,"The duet partner was Conway Twitty, LeRoy Neiman was a painter",high
+a083,clear_error,Only repeats the word impossible and does not say optical illusions,medium
+a084,clear_error,"These wards are in Oldham, not Rochdale",high
+a085,clear_error,"Gives the poet, but the question asks for the poem",high
+a086,clear_error,"Names the language, not the meaning messenger",high
+a087,clear_error,"The quote is credited to George Clooney, not Hemingway",high
+a088,clear_error,"Abraham is a claimed distant ancestor, the father was Abdullah",high
+a089,clear_error,"Schweitzer was known as an organist, not a guitarist",high
+a090,clear_error,"Chesterton was a writer, the teacher was Henry Higgins",high
+a091,clear_error,"Penn State topped that list in 2009, not Ohio State",high
+a092,clear_error,Repeats the number and does not name gold rings,high
+a093,clear_error,28 is far above the accepted age of 15,high
+a094,paraphrase,Correct title with the authors' names added,high
+a095,clear_error,"Ares is the Greek god of war, the goddess was Bellona",high
+a096,clear_error,"Names a court surface, not the All England Club",high
+a097,clear_error,"Chongqing is far inland, Shanghai is at the mouth",high
+a098,clear_error,"No such DeMille film, the answer is Reap the Wild Wind",high
+a099,clear_error,"The racecourse is Perth, not Horsham",high
