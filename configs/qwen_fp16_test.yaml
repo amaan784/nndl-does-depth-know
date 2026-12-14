@@ -1,0 +1,14 @@
+run_id: qwen25-1.5b_fp16_test
+model:
+  name: Qwen/Qwen2.5-1.5B-Instruct
+  revision: 989aa7980e4cf806f80c7fef2b1adb7bc71aa306
+  precision: fp16
+data:
+  split: test
+decoding:
+  max_new_tokens: 32
+  do_sample: false
+seed: 0
+device: auto            # cuda on Colab, mps on Mac
+batch_size: 8           # fixed per run: fp16 outputs depend on batch composition
+checkpoint_every: 500

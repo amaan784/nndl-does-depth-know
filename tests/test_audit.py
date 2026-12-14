@@ -254,6 +254,18 @@ def test_script_sample_then_summarize_and_never_overwrites_labels(tmp_path, monk
     assert json.loads((tmp_path / "s.json").read_text())["labels"]["clear_error"] == 100
 
 
+def test_script_makes_the_folders_it_writes_into(tmp_path, monkeypatch):
+    out = tmp_path / "audit" / "audit.csv"
+    _script(monkeypatch, "sample", "--root", str(_runs(tmp_path)), "--out", str(out))
+    assert (out.parent / "audit_sample.json").exists()
+    labelled = pd.read_csv(out, keep_default_na=False)
+    labelled["label"], labelled["reason"] = "clear_error", "wrong entity"
+    labelled.to_csv(out, index=False)
+    summary = tmp_path / "reports" / "audit_summary.json"
+    _script(monkeypatch, "summarize", "--audit", str(out), "--out", str(summary))
+    assert json.loads(summary.read_text())["labels"]["clear_error"] == 100
+
+
 @pytest.mark.parametrize("case", ["no_runs", "stale_grader", "not_csv", "no_meta"])
 def test_script_fails_clearly(tmp_path, monkeypatch, case):
     out = tmp_path / "audit.csv"

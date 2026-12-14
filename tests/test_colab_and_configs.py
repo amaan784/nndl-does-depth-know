@@ -1,5 +1,6 @@
 """The Colab notebook, the run configs it uses, and run.py argument checks."""
 
+import dataclasses
 import json
 import re
 import subprocess
@@ -45,6 +46,25 @@ def test_fit_and_val_configs_match_the_pilot(model):
         assert cfg.data.split == split and cfg.run_id.endswith(f"_fp16_{split}")
         assert cfg.model == pilot.model and cfg.decoding == pilot.decoding and cfg.seed == pilot.seed
         assert cfg.batch_size == pilot.batch_size  # fp16 outputs depend on batch composition
+
+
+def test_every_val_config_has_a_test_twin():
+    val_configs = sorted((ROOT / "configs").glob("*_val.yaml"))
+    assert len(val_configs) == 5
+    for path in val_configs:
+        twin = path.with_name(path.name.replace("_val.yaml", "_test.yaml"))
+        assert twin.exists(), twin.name
+
+
+@pytest.mark.parametrize("name", ["qwen_fp16", "smollm2_fp16", "qwen_sample10", "qwen_int8", "qwen_int4"])
+def test_test_config_differs_from_val_only_in_split_and_run_id(name):
+    val = load_config(ROOT / "configs" / f"{name}_val.yaml")
+    test = load_config(ROOT / "configs" / f"{name}_test.yaml")
+    assert test.data.split == "test"
+    assert test.run_id == val.run_id.replace("_val", "_test")
+    # put the val split and run id back and the two configs must be equal
+    back = dataclasses.replace(test, run_id=val.run_id, data=dataclasses.replace(test.data, split="val"))
+    assert back == val
 
 
 @pytest.mark.parametrize("limit", ["0", "-3"])

@@ -1,0 +1,131 @@
+# Running everything on Modal
+
+`modal_app.py` runs every stage of both plans on Modal GPUs:
+
+- Adit's runs: tuned lenses, pilot, fit and val, the sampling and quantized modes, the handoff check and the audit sample.
+- Amaan's analysis: pilot gate, features, freeze, held-out runs, semantic entropy and the main table.
+- The precision runs and scores Rahul starts from.
+
+The stages and their commands live in `ddk/stages.py`. Each step is the same `python scripts/...` command the plans give, run from the repo root.
+
+## Setup, once
+
+```bash
+pip install modal==1.6.3
+modal setup          # opens a browser to log in and saves a token
+```
+
+The first `modal run` builds the worker image, and later runs reuse it. The image holds:
+
+- Python 3.12, torch 2.9.1, the pinned `requirements.txt` and bitsandbytes 0.50.2
+- both models at their pinned revisions
+- `microsoft/deberta-large-mnli`
+- both TriviaQA splits
+
+## How a run works
+
+- **Code.** Workers clone the commit that `--ref` names (default `main`), as the Colab notebook does. Push a branch before you run it. Every run records that commit.
+- **GPU.** Every GPU step runs on an L4 (`GPU` in `modal_app.py`). fp16 outputs depend on the device type, so keep one GPU type for all main runs. The int8 and int4 alignment bounds were measured on a Colab T4, so run `gpu-check` before the quantized runs to check them on the L4.
+- **No hub calls.** Workers run with `HF_HUB_OFFLINE=1`, since the weights and data are in the image. Only semantic entropy goes online, to look up the NLI model's commit. Hub kernels are off (`use_kernels=False` in both model loaders, and `USE_HUB_KERNELS=0`). transformers 5.26 would otherwise swap unpinned layer code from the Hub into every CUDA model at load time, on Colab too.
+- **Lanes.** A stage runs its lanes side by side, one container each. The steps of a lane run one after another.
+- **Detached runs.** A conductor container starts the lanes and waits for them. So `modal run --detach` keeps going after the laptop disconnects. The conductor plans the stages from the pushed commit, so local edits never change what runs. Before you run a group again, check `modal app list` and stop any earlier app still running it, since two apps would write the same run folders.
+- **Saving and resuming.** Lanes commit the volume every 5 minutes and after each step. A run that stops resumes from its last checkpoint when its stage runs again, and a lost container is retried twice.
+- **Missing inputs.** A step whose inputs are missing does not start. Its stage fails and names the missing paths, and later stages do not start.
+- **Steps that never repeat.** A trained lens is never replaced, because a new lens would not match the tuned runs cached with the old one. A freeze is never redone, because held-out runs may already use it. The audit sample and semantic entropy are also made once. To redo one, delete its folder on the volume first. A freeze may be redone only before any test-split step has run. After that, a new freeze would let test results inform selection.
+- **The test split.** Every step that names a test config or test run waits for both `frozen_config.yaml` files. So no test run exists before both freezes, and test data cannot reach fitting or selection.
+
+Outputs go to the Modal volume `ddk-outputs`, mounted at `/vol` in every worker:
+
+| Folder | Holds |
+|---|---|
+| `outputs/<run_id>` | run directories from `scripts/run.py`, as on Drive |
+| `smoke/` | the 10-question smoke run |
+| `lens/<model>` | tuned lenses, `qwen25-1.5b` and `smollm2-1.7b` |
+| `features/<run_id>` | features, and `heldout_scores.parquet` for the precision scores |
+| `reports/pilot/<run_id>` | pilot reports |
+| `frozen/<model>` | `feature_spec.yaml`, `validation_results.csv`, `frozen_config.yaml` |
+| `semantic/qwen25-1.5b` | semantic entropy on the 500 subset questions |
+| `main_table/` | the held-out main table, figure and scores |
+| `audit/audit.csv` | the 100 failures to label |
+
+## Stages, in order
+
+Print any stage's commands without a Modal account:
+
+```bash
+python -m ddk.stages pilot,pilot-gate     # or all
+```
+
+| Stage | GPU | What it runs | Plan |
+|---|---|---|---|
+| `check` | no | the fast test suite in the worker image | |
+| `smoke` | yes | 10 Qwen pilot questions, into `smoke/` | Adit |
+| `lens` | yes | one tuned lens per model | Adit |
+| `gpu-check` | yes | `tests/test_modes_gpu.py` with the Qwen lens | Adit |
+| `pilot` | yes | the 200-question pilot for both models, logit then tuned lens | Adit |
+| `pilot-gate` | no | pilot features and the pilot report for both lenses | Amaan |
+| `dev` | yes | fit and val runs for both models and both lenses | Adit |
+| `modes` | yes | 10-sample Qwen runs with both lenses, 8-bit and 4-bit with the logit lens, on pilot, fit and val | Adit |
+| `handoff` | yes | `check_handoff.py --root /vol/outputs --recompute 5` | Adit |
+| `audit` | no | the audit sample from fit and val | Adit |
+| `features` | no | fit and val features for both lenses | Amaan |
+| `freeze` | no | select on val and freeze each model on its tuned-lens features | Amaan |
+| `heldout` | yes | test runs for both models and lenses, and the 10-sample Qwen run on the 500 subset questions | Amaan |
+| `precision` | yes | 8-bit and 4-bit Qwen test runs, with the logit lens and the fp16 tuned lens | Rahul |
+| `test-features` | no | test features for both lenses | Amaan |
+| `semantic` | yes | semantic entropy on the subset | Amaan |
+| `main-table` | no | the held-out main table | Amaan |
+| `precision-scores` | no | the frozen Qwen detector's scores on the fp16, 8-bit and 4-bit test runs | Rahul |
+
+Run them in groups, each after the last has passed:
+
+```bash
+modal run --detach modal_app.py --stage check,smoke,lens,gpu-check,pilot,pilot-gate
+modal run --detach modal_app.py --stage dev,modes,handoff,audit,features
+modal run --detach modal_app.py --stage freeze,heldout,test-features,semantic,main-table
+modal run --detach modal_app.py --stage precision,precision-scores
+```
+
+- Read the pilot report before the second group. A weak pilot result is still a valid result.
+- Label and summarize the audit before the third group, so the lenient rule is frozen before test is graded. See below.
+- Stages run in plan order, whatever order `--stage` lists them in. `--stage all` runs every stage, but one call's conductor stops after 24 hours. Run a group again to resume it. A finished run loads its model, sees it is complete and stops.
+
+## Measured times
+
+From the full run on December 9, 2026, at commit 8c374ff, one L4 per lane. Each time includes loading the model. A stage takes as long as its longest lane.
+
+| Stage | Step | Minutes |
+|---|---|---|
+| `check` | the fast suite in the worker image | 2.0 |
+| `smoke` | 10 Qwen questions | 0.4 |
+| `lens` | the Qwen lens, the SmolLM2 lens | 7.7, 3.7 |
+| `gpu-check` | 8-bit, 4-bit and sampling checks with the tuned lens | 4.0 |
+| `pilot` | one 200-question run, Qwen and SmolLM2 | 1.2 to 1.3, 0.8 |
+| `dev` | one 1,000-question run, Qwen and SmolLM2 | 5.0 to 5.2, 3.0 to 3.1 |
+| `modes` | one 10-sample run on pilot, on fit or val | 8.9 to 9.1, 43.0 to 44.0 |
+| `modes` | 8-bit on pilot, on fit or val | 2.3, 9.8 to 9.9 |
+| `modes` | 4-bit on pilot, on fit or val | 1.5, 5.9 to 6.0 |
+| `heldout` | one 3,000-question run, Qwen and SmolLM2 | 14.2 to 14.3, 8.4 to 8.5 |
+| `heldout` | 10 samples on the first 500 test questions, no cache | 1.5 |
+| `precision` | one 3,000-question run, 8-bit and 4-bit | 21.9, 16.7 to 17.0 |
+| `semantic` | NLI clustering on the 500-question subset | 8.1 |
+| CPU stages | each features, freeze, score, audit or main table step | 0.4 or less |
+
+The 10-sample runs each have their own lane, so `modes` takes about 45 minutes. In one lane they took over three hours.
+
+## Following and downloading
+
+```bash
+modal app list                                           # the app id of a detached run
+modal app logs <app id> -f                               # follow it
+modal volume ls ddk-outputs outputs
+modal volume get ddk-outputs main_table ./modal_results/main_table
+modal volume get ddk-outputs audit/audit.csv data/audit.csv
+modal volume get ddk-outputs audit/audit_sample.json data/audit_sample.json
+```
+
+Copy what the paper needs to Drive, so large outputs stay out of git. Label the audit file, then run `python scripts/audit.py summarize` locally and commit `data/audit.csv`, `data/audit_sample.json` and `data/audit_summary.json`. `summarize` needs `audit_sample.json` next to the CSV.
+
+## Not covered
+
+Rahul's transfer to Natural Questions Open, the matched-answer precision tables and the error analysis have no code yet. The `precision` and `precision-scores` stages make the runs and scores they start from.

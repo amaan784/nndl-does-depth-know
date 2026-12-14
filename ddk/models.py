@@ -107,7 +107,8 @@ def load_model(cfg: ModelConfig, device: str = "auto") -> LoadedModel:
     tok = load_tokenizer(cfg.name, revision)
 
     quant = quantization_config(cfg.precision)
-    kwargs = {"revision": revision, "dtype": dtype}
+    # hub kernels swap in unpinned layer code fetched at load time, so keep the torch layers
+    kwargs = {"revision": revision, "dtype": dtype, "use_kernels": False}
     if quant is not None:
         kwargs.update(quantization_config=quant, device_map={"": 0})
     model = AutoModelForCausalLM.from_pretrained(cfg.name, **kwargs)

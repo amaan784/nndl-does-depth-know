@@ -20,6 +20,8 @@ from google.colab import drive
 drive.mount('/content/drive')
 ```
 
+**Modal (CUDA, every stage of both plans):** `pip install modal==1.6.3`, `modal setup`, then `modal run --detach modal_app.py --stage <stages>`. See [docs/MODAL.md](docs/MODAL.md) for the stages, their order and how to download the results.
+
 Runs are configured by YAML files in `configs/`. `device: auto` selects cuda, then mps, then cpu.
 
 ```bash
