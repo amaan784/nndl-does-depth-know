@@ -1,0 +1,32 @@
+{
+  "n_full": 3000,
+  "n_matched": 1378,
+  "matching_rule": "exact extracted_answer match",
+  "variant": "aggregate",
+  "feature_set": "entropy_resid",
+  "positive_class": "incorrect",
+  "label": "correct_strict",
+  "bootstrap": {
+    "seed": 0,
+    "replicates": 1000,
+    "used": 1000,
+    "skipped_single_class": 0,
+    "confidence": 0.95,
+    "reference": "fp16"
+  },
+  "source_file_sha256": {
+    "outputs/qwen25-1.5b_fp16_test_tuned/answers.parquet": "a9d7f4751458a95fc858032122540d6703f58afa755b461c68f757c62d5df484",
+    "features/qwen25-1.5b_fp16_test_tuned/heldout_scores.parquet": "a96a6f8aa6d544fa5645f9f23b7050ab16d7f9b66cfd1a1a1571a3c0126fbfb7",
+    "outputs/qwen25-1.5b_fp16_test_tuned/manifest.json": "e6a20c07e03f53b4d42c3c669d996960dbbd5a7e389e2f29cf48a9a5601fb9e5",
+    "outputs/qwen25-1.5b_int8_test_tuned/answers.parquet": "2816e836417ff581f3dfe14906719bdd424030aceccd32f0a6f88cf5e3331fbd",
+    "features/qwen25-1.5b_int8_test_tuned/heldout_scores.parquet": "122994ba788eb7183ef1f30e22c0b84c8859ac5e90f81f6bd7d1a1282b0b7fcc",
+    "outputs/qwen25-1.5b_int8_test_tuned/manifest.json": "59202eac4c472497d3e8676345cbbd20a3ad4c96a82e1b5953cfd587cdf955a7",
+    "outputs/qwen25-1.5b_int4_test_tuned/answers.parquet": "948915288e320bf517525c395c9cd2496ef5114670e7b78faf2627289c7edfc7",
+    "features/qwen25-1.5b_int4_test_tuned/heldout_scores.parquet": "081eb4a415ff79971772c41a2f3ee53a9b13ae3d9b168183cded2a505a0b031d",
+    "outputs/qwen25-1.5b_int4_test_tuned/manifest.json": "567073da2268761ecb8c489b7b314e96e7b429d9f0356eb6e0b3e12e18217578",
+    "frozen/qwen25-1.5b/frozen_config.yaml": "0d3f82c0fa5f34eb541c7562fc3826110f8cee4d80abb628dc0852a613eb25cf"
+  },
+  "splits_sha256": "8289957a9b17de79bc650af4ccefb7d40a3d429dfa0e2b65da7293aab5362b4c",
+  "numpy_version": "2.5.5",
+  "pandas_version": "3.1.2"
+}
