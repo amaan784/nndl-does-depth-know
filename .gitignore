@@ -205,4 +205,4 @@ hf_cache/
 
 # The paper is drafted locally and submitted separately, not kept in git.
 # Its numbers come from results/ through scripts/paper_numbers.py.
-paper/
+/paper/

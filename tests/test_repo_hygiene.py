@@ -40,16 +40,40 @@ def tracked_files(root: Path) -> list[str]:
     return [p for p in out.stdout.decode("utf-8").split("\0") if p]
 
 
-def allowed_figure(root: Path, path: str) -> bool:
-    """A PDF figure under a figure folder, below the size cap. Deleted files are judged when re-added."""
-    p = root / path
-    return (path.lower().endswith(".pdf") and path.startswith(FIGURE_PDF_DIRS)
-            and (not p.exists() or p.stat().st_size <= FIGURE_PDF_MAX_BYTES))
+def indexed_sizes(root: Path) -> dict[str, int]:
+    """Size of each tracked file as staged or committed, not as it is on disk."""
+    out = _git(root, "ls-files", "-s", "-z")
+    out.check_returncode()
+    paths, objects = [], []
+    for entry in out.stdout.decode("utf-8").split("\0"):
+        if entry:
+            meta, path = entry.split("\t", 1)
+            paths.append(path)
+            objects.append(meta.split()[1])
+    if not objects:
+        return {}
+    batch = subprocess.run(["git", "cat-file", "--batch-check=%(objectsize)"], cwd=root, capture_output=True,
+                           input="\n".join(objects) + "\n", text=True)
+    batch.check_returncode()
+    return dict(zip(paths, (int(n) for n in batch.stdout.split())))
+
+
+def allowed_figure(path: str, size: int) -> bool:
+    """A PDF figure under results/, below the size cap."""
+    return path.lower().endswith(".pdf") and path.startswith(FIGURE_PDF_DIRS) and size <= FIGURE_PDF_MAX_BYTES
+
+
+def tracked_but_ignored(root: Path) -> list[str]:
+    """Tracked files that the ignore rules match, which only a forced add puts in git."""
+    out = _git(root, "ls-files", "-z", "-c", "-i", "--exclude-standard")
+    out.check_returncode()
+    return [p for p in out.stdout.decode("utf-8").split("\0") if p]
 
 
 def forbidden_tracked(root: Path) -> list[str]:
-    return [f for f in tracked_files(root)
-            if f.lower().endswith(FORBIDDEN_SUFFIXES) and not allowed_figure(root, f)]
+    bad = {f for f, size in indexed_sizes(root).items()
+           if f.lower().endswith(FORBIDDEN_SUFFIXES) and not allowed_figure(f, size)}
+    return sorted(bad | set(tracked_but_ignored(root)))
 
 
 def is_ignored(root: Path, path: str) -> bool:
@@ -145,6 +169,23 @@ def test_paper_draft_is_ignored(scratch_repo):
     assert is_ignored(scratch_repo, "paper/main.tex")
     assert is_ignored(scratch_repo, "paper/numbers.tex")
     assert not is_ignored(scratch_repo, "results/main_table/main_table.csv")
+    # only the top-level paper/ folder
+    assert not is_ignored(scratch_repo, "results/paper/fig.csv")
+    assert not is_ignored(scratch_repo, "docs/paper/notes.md")
+
+
+def test_force_added_ignored_file_is_caught_even_as_a_small_result_pdf(scratch_repo):
+    _track_sized(scratch_repo, f"results/{WORKSPLIT_PDF}", 74_000)
+    _track_sized(scratch_repo, "results/fig.pdf", 74_000)
+    assert forbidden_tracked(scratch_repo) == [f"results/{WORKSPLIT_PDF}"]
+
+
+def test_pdf_size_is_judged_as_committed(scratch_repo):
+    _track_sized(scratch_repo, "results/small.pdf", 10_000)
+    _track_sized(scratch_repo, "results/big.pdf", FIGURE_PDF_MAX_BYTES + 1)
+    (scratch_repo / "results/small.pdf").write_bytes(b"0" * (FIGURE_PDF_MAX_BYTES + 10))  # not staged
+    (scratch_repo / "results/big.pdf").unlink()  # deleted on disk, still in the index
+    assert forbidden_tracked(scratch_repo) == ["results/big.pdf"]
 
 
 def test_gitignore_blocks_worksplit_pdf(scratch_repo):
