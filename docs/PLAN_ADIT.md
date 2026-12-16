@@ -73,6 +73,21 @@ Values: `lens, gen_token_id, final_top_token_id, top_token_id, p_top, p_final_to
 - Experimental setup: the models, the 1,000/1,000/3,000 partition, and the disjoint lens prompts. Then greedy decoding, alias grading, and the audit. Then what is cached per layer and token.
 - My section ends where a question has a grade and a cached trace. Amaan's begins there.
 
+### Paper numbers
+
+The paper is drafted outside git (`paper/` is ignored) and submitted separately. The numbers it cites come from files in git, so each one can be rebuilt from the repo.
+
+```bash
+# copy what the paper cites from a ddk-outputs folder (Drive handover or Modal volume) into results/
+python scripts/paper_numbers.py collect --outputs /path/to/ddk-outputs
+# one LaTeX macro per number, written to paper/numbers.tex for the local draft
+python scripts/paper_numbers.py write
+```
+
+- `collect` copies `main_table/main_table.csv` and its meta, both `lens_meta.json` files and the six fp16 greedy run manifests into `results/`. It checks each fp16 run against `data/splits.csv` and its config (model and tokenizer revision, precision, split, seed, batch size, question order, splits hash, greedy, logit lens) and summarizes it in `results/fp16_runs/run_summary.csv`: answers, strict and lenient correct, empty answers, answer-token counts, and the alignment gaps.
+- `write` reads `data/`, `configs/`, the grader constants and `results/`. A number whose source is missing becomes `\pending{...}`, which prints in red. The audit numbers wait for `data/audit_summary.json` and `data/audit_second_pass.csv` from `amaan/audit`.
+- It refuses inconsistent sources instead of picking one: split counts that disagree with `splits_meta.json`, a lens that did not pass, runs from different commits or GPUs, a missing run, two lenses trained on different sizes, or audit shares that differ by model.
+
 `matched_alias` is filled for strict and lenient matches. Use `match_type` or `correct_strict` to tell them apart, never `matched_alias IS NOT NULL`. `answer_char_start` and `answer_char_end` index into `raw_output`.
 
 `answers.parquet` also carries `question`, `aliases`, `prompt_token_ids` and `stopped_by` (eos, newline or length) so a grade can be traced without reloading the dataset.
