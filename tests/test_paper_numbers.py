@@ -213,17 +213,18 @@ def _fake_run(outputs: Path, run_id: str, ids: list[str], splits_csv: Path, **ma
         "splits_file_sha256": hashlib.sha256(splits_csv.read_bytes()).hexdigest(),
         "sessions": [{"accelerator": "NVIDIA L4", "device": "cuda"}],
         "versions": {"torch": "2.9.1", "transformers": "5.26.0"},
+        "grader_version": "v2", "prompt_version": "v1",
     }
     manifest.update(manifest_overrides)
     (run / "manifest.json").write_text(json.dumps(manifest))
     (run / "alignment_check.json").write_text(json.dumps(
         {"lens_vs_model_max_abs_logit_diff": 0.0156, "max_gen_logprob_diff": 0.05}))
-    # answers: 3 tokens with a leading article, 1 token, and an empty answer
+    # answers: 3 tokens after a 2-token "Answer:" prefix with a leading article, 1 token, and an empty answer
     answers = pd.DataFrame({
         "question_id": ids,
-        "answer_token_start": [0, 0, 0][: len(ids)],
-        "answer_token_end": [3, 1, 0][: len(ids)],
-        "first_content_token_idx": pd.array([1, 0, None][: len(ids)], dtype="Int64"),
+        "answer_token_start": [2, 0, 0][: len(ids)],
+        "answer_token_end": [5, 1, 0][: len(ids)],
+        "first_content_token_idx": pd.array([3, 0, None][: len(ids)], dtype="Int64"),
         "correct_strict": [1, 0, 0][: len(ids)],
         "correct_lenient": [1, 1, 0][: len(ids)],
         "trace_status": ["ok", "ok", "empty_answer"][: len(ids)],
@@ -252,8 +253,9 @@ def test_summarize_run(tiny):
     assert row["n_empty"] == 1 and row["n_trace_ok"] == 2
     assert row["mean_answer_tokens"] == 2.0  # empty answers are left out
     assert row["share_single_token"] == 0.5
-    assert row["share_first_content_later"] == 0.5  # "The Beatles" starts at its second token
-    assert row["accelerator"] == "NVIDIA L4"
+    # "The Beatles" starts at its second answer token. The empty answer has no content token and is left out.
+    assert row["share_first_content_later"] == 0.5 and row["n_with_content_token"] == 2
+    assert row["accelerator"] == "NVIDIA L4" and row["grader_version"] == "v2"
 
 
 @pytest.mark.parametrize("ids, overrides, message", [
@@ -262,6 +264,15 @@ def test_summarize_run(tiny):
     (["q1", "q2", "q3"], {"lens": "tuned"}, "lens"),
     (["q1", "q2", "q3"], {"decoding": {"max_new_tokens": 32, "do_sample": True}}, "sampled"),
     (["q1", "q2", "q3"], {"splits_file_sha256": "0" * 64}, "splits_file_sha256"),
+    (["q1", "q2", "q3"], {"grader_version": "v1"}, "grader_version"),
+    (["q1", "q2", "q3"], {"prompt_version": "v0"}, "prompt_version"),
+    (["q1", "q2", "q3"], {"n_questions": 4}, "n_questions"),
+    (["q1", "q2", "q3"], {"precision": "int4"}, "precision"),
+    (["q1", "q2", "q3"], {"seed": 1}, "seed"),
+    (["q1", "q2", "q3"], {"batch_size": 16}, "batch_size"),
+    (["q1", "q2", "q3"], {"decoding": {"max_new_tokens": 64, "do_sample": False}}, "max_new_tokens"),
+    (["q1", "q2", "q3"], {"versions": {"torch": "2.9.1"}}, "transformers"),
+    (["q1", "q2", "q3"], {"sessions": []}, "accelerator"),
 ])
 def test_summarize_run_refuses_a_run_that_does_not_match(tiny, ids, overrides, message):
     tmp, splits, configs = tiny

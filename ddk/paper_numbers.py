@@ -136,6 +136,9 @@ def summarize_run(run_dir: Path, splits_csv: Path, configs_dir: Path) -> dict:
         "seed": config["seed"],
         "batch_size": config["batch_size"],
         "splits_file_sha256": _sha256(splits_csv),
+        # the paper prints the current grader and prompt, so the runs must have used them
+        "grader_version": grading.GRADER_VERSION,
+        "prompt_version": prompting.PROMPT_VERSION,
     }
     for key, value in expect.items():
         if manifest.get(key) != value:
@@ -157,8 +160,17 @@ def summarize_run(run_dir: Path, splits_csv: Path, configs_dir: Path) -> dict:
 
     tokens = answers["answer_token_end"] - answers["answer_token_start"]
     nonempty = tokens > 0
-    later = answers["first_content_token_idx"].notna() & (answers["first_content_token_idx"] != answers["answer_token_start"])
+    # among answers that have a first content token (empty and no_content_token answers are left out)
+    has_content = answers["first_content_token_idx"].notna()
+    later = answers.loc[has_content, "first_content_token_idx"] != answers.loc[has_content, "answer_token_start"]
     accelerators = sorted({s.get("accelerator") or s.get("device") for s in manifest.get("sessions", [])} - {None})
+    versions = manifest.get("versions", {})
+    absent = [k for k, v in (("accelerator", accelerators), ("torch", versions.get("torch")),
+                             ("transformers", versions.get("transformers")), ("git_commit", manifest.get("git_commit")),
+                             ("dataset_revision", manifest.get("dataset_revision")),
+                             ("num_layers", manifest.get("num_layers"))) if not v]
+    if absent:
+        raise ValueError(f"{run_id}: the manifest does not record {absent}")
     return {
         "run_id": run_id,
         "model_name": manifest["model_name"],
@@ -170,19 +182,22 @@ def summarize_run(run_dir: Path, splits_csv: Path, configs_dir: Path) -> dict:
         "seed": manifest["seed"],
         "batch_size": manifest["batch_size"],
         "num_layers": manifest["num_layers"],
+        "grader_version": manifest["grader_version"],
+        "prompt_version": manifest["prompt_version"],
         "accelerator": "+".join(accelerators),
         "mixed_environment": bool(manifest.get("mixed_environment")),
         "git_commit": manifest["git_commit"],
-        "torch": manifest.get("versions", {}).get("torch"),
-        "transformers": manifest.get("versions", {}).get("transformers"),
+        "torch": versions["torch"],
+        "transformers": versions["transformers"],
         "n_answers": len(answers),
         "n_correct_strict": int(answers["correct_strict"].sum()),
         "n_correct_lenient": int(answers["correct_lenient"].sum()),
         "n_empty": int((~nonempty).sum()),
         "n_trace_ok": int((answers["trace_status"] == "ok").sum()),
+        "n_with_content_token": int(has_content.sum()),
         "mean_answer_tokens": float(tokens[nonempty].mean()),
         "share_single_token": float((tokens[nonempty] == 1).mean()),
-        "share_first_content_later": float(later[nonempty].mean()),
+        "share_first_content_later": float(later.mean()),
         "max_lens_logit_diff": float(align["lens_vs_model_max_abs_logit_diff"]),
         "max_gen_logprob_diff": float(align["max_gen_logprob_diff"]),
         "answers_sha256": _sha256(run_dir / "answers.parquet"),
