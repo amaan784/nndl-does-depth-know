@@ -31,7 +31,12 @@ def test_formatting():
     assert count(3000) == "3{,}000" and count(3000.0) == "3{,}000" and count(500) == "500"
     assert pct(0.325) == r"32.5\%" and pct(0.1, 0) == r"10\%"
     assert dec(0.80446) == "0.804"
-    assert signed(0.0307) == "+0.031" and signed(-0.007) == "$-$0.007"
+    assert signed(0.0307) == "+0.031" and signed(-0.007) == r"\ensuremath{-}0.007"
+    # half up from the shortest decimal form, not round-half-even on the binary value
+    assert dec(0.8125) == "0.813" and pct(0.125, 0) == r"13\%" and pct(0.0355) == r"3.6\%"
+    # a value that rounds to zero has no sign, and there is no negative zero
+    assert signed(-0.0004) == "0.000" and signed(-0.0) == "0.000" and signed(0.0004) == "0.000"
+    assert dec(-0.0004) == "0.000"
     assert latex_text("scalars+entropy_resid {x} 50% & #1") == r"scalars+entropy\_resid \{x\} 50\% \& \#1"
 
 
@@ -52,7 +57,8 @@ def test_cohen_kappa():
     assert cohen_kappa(list("aabb"), list("aabb")) == 1.0
     # observed 0.75, chance 0.5 * 0.25 + 0.5 * 0.75 = 0.5, so kappa = 0.5
     assert cohen_kappa(list("xxyy"), list("xyyy")) == pytest.approx(0.5)
-    assert cohen_kappa(list("aaa"), list("aaa")) == 1.0  # one label only: chance is 1
+    with pytest.raises(ValueError, match="undefined"):
+        cohen_kappa(list("aaa"), list("aaa"))  # one label only: chance agreement is 1, kappa is 0/0
     with pytest.raises(ValueError):
         cohen_kappa(["a"], ["a", "b"])
     with pytest.raises(ValueError):
@@ -158,8 +164,8 @@ def _audit_files(root: Path, second_labels: list[str], qwen_k: int = 5) -> None:
         root / "data/audit_second_pass.csv", index=False)
     share = {"k": 5, "n": 50, "rate": 0.1, "wilson95": [0.0435, 0.2136]}
     summary = {
-        "n": 100,
-        "labels": {"clear_error": 84, "paraphrase": 10, "ambiguous": 6},
+        "n": 10,
+        "labels": {"clear_error": 6, "paraphrase": 3, "ambiguous": 1},
         "per_model": {"qwen2.5-1.5b": {"paraphrase_share": {**share, "k": qwen_k}},
                       "smollm2-1.7b": {"paraphrase_share": share}},
         "lenient_credited_by_label": {"clear_error": 1, "paraphrase": 3, "ambiguous": 0},
@@ -174,7 +180,8 @@ def test_audit_numbers(root):
     second[9] = "clear_error"  # one disagreement
     _audit_files(root, second)
     n = paper_numbers(root)
-    assert n["AuditClearErrors"] == "84" and n["AuditParaphrases"] == "10" and n["AuditAmbiguous"] == "6"
+    assert n["AuditN"] == "10"
+    assert n["AuditClearErrors"] == "6" and n["AuditParaphrases"] == "3" and n["AuditAmbiguous"] == "1"
     assert n["AuditParaphraseShare"] == r"10\%" and n["AuditParaphraseLow"] == r"4\%" and n["AuditParaphraseHigh"] == r"21\%"
     assert n["AuditParaphrasePerModel"] == "5 of 50" and n["AuditPerStratum"] == "25"
     assert n["AuditPassAgree"] == "9"
@@ -323,3 +330,145 @@ def test_check_command(tmp_path, capsys):
     assert "out of date" in capsys.readouterr().err
     assert script.main(["write", "--out", str(stale)]) == 0
     assert script.main(["write", "--check", "--out", str(stale)]) == 0
+
+
+# --- values pinned to the committed results ------------------------------------------
+
+PINNED = {
+    # main table, held-out: each value is a different row or column, so a wrong pick shows
+    "QwenConfAUROC": "0.804", "QwenSelAUROC": "0.835", "QwenTrajAUROC": "0.797", "QwenTriLensAUROC": "0.830",
+    "QwenSelGap": "+0.031", "QwenSelGapLow": "+0.019", "QwenSelGapHigh": "+0.043",
+    "QwenTrajGap": r"\ensuremath{-}0.007", "QwenTrajGapLow": r"\ensuremath{-}0.016", "QwenTrajGapHigh": "+0.002",
+    "SmolConfAUROC": "0.792", "SmolSelAUROC": "0.813",
+    "SmolSelGap": "+0.022", "SmolSelGapLow": "+0.008", "SmolSelGapHigh": "+0.035",
+    "SmolTrajGap": "+0.004", "SmolTrajGapLow": r"\ensuremath{-}0.005", "SmolTrajGapHigh": "+0.012",
+    "QwenDAUROC": "0.603", "SmolDAUROC": "0.608",
+    "QwenTestWrong": "2{,}025", "SmolTestWrong": "2{,}112",
+    "QwenSelFeatures": r"entropy\_resid", "SmolSelFeatures": r"scalars+entropy\_resid",
+    # semantic-entropy subset
+    "SubsetN": "500", "SubsetConfAUROC": "0.813", "SubsetSelAUROC": "0.838", "SubsetSEAUROC": "0.854",
+    "SubsetSelGapLow": r"\ensuremath{-}0.003", "SubsetSEGapLow": "+0.008",
+    # precision: int4 minus fp16 on the identical-answer subset
+    "MatchedN": "1{,}378", "MatchedAUROCBase": "0.784", "MatchedAUROCFourBit": "0.751",
+    "MatchedFourBitGap": r"\ensuremath{-}0.034", "QwenAccFourBit": r"27.8\%",
+    # lenses: means over layers 1 to L-1, the last (identity) layer left out
+    "QwenLayers": "28", "SmolLayers": "24", "LensTrainN": "4{,}500", "LensHoldoutN": "500",
+    "QwenKLLogitMean": "9.0", "QwenKLTunedMean": "2.0", "SmolKLLogitMean": "22.7", "SmolKLTunedMean": "2.1",
+    # runs
+    "QwenAccTest": r"32.5\%", "SmolAccTest": r"29.6\%", "QwenAccFit": r"30.5\%", "SmolAccVal": r"29.4\%",
+    "MaxLensLogitDiff": "0.031", "MaxGenLogprobDiff": "0.076", "CodeCommit": "8c374ff", "Accelerator": "NVIDIA L4",
+    "FirstContentLaterLow": r"4\%", "FirstContentLaterHigh": r"7\%",
+    # data and configs
+    "NumTest": "3{,}000", "PoolValidation": "9{,}958", "QwenRevision": "989aa79", "SmolRevision": "31b70e2",
+}
+
+
+def test_values_pinned_to_the_committed_results():
+    numbers = paper_numbers(ROOT)
+    wrong = {k: (numbers[k], v) for k, v in PINNED.items() if numbers[k] != v}
+    assert not wrong, f"(got, expected): {wrong}"
+
+
+# --- sources that disagree are refused -------------------------------------------------
+
+@pytest.fixture
+def full_root(root):
+    """root with the committed results/ copied in."""
+    shutil.rmtree(root / "results")
+    shutil.copytree(ROOT / "results", root / "results")
+    return root
+
+
+def _edit_csv(path: Path, edit) -> None:
+    frame = pd.read_csv(path)
+    edit(frame)
+    frame.to_csv(path, index=False)
+
+
+def _edit_json(path: Path, edit) -> None:
+    data = json.loads(path.read_text())
+    edit(data)
+    path.write_text(json.dumps(data))
+
+
+def test_committed_sources_agree(full_root):
+    paper.check_sources(paper.Sources(full_root))
+
+
+SUMMARY = "results/fp16_runs/run_summary.csv"
+
+
+@pytest.mark.parametrize("change, message", [
+    (lambda r: _edit_csv(r / SUMMARY, lambda f: f.loc.__setitem__((0, "model_revision"), "f" * 40)), "ran revision"),
+    (lambda r: _edit_csv(r / SUMMARY, lambda f: f.loc.__setitem__((1, "dataset_revision"), "0" * 40)), "dataset revision"),
+    (lambda r: _edit_csv(r / SUMMARY, lambda f: f.loc.__setitem__((2, "grader_version"), "v1")), "grader_version"),
+    (lambda r: _edit_json(r / "results/lens/qwen25-1.5b/lens_meta.json",
+                          lambda d: d.__setitem__("model_revision", "f" * 40)), "lens was trained on revision"),
+    (lambda r: _edit_json(r / "results/lens/smollm2-1.7b/lens_meta.json",
+                          lambda d: d.__setitem__("splits_file_sha256", "0" * 64)), "another data/splits.csv"),
+    (lambda r: _edit_json(r / "results/lens/smollm2-1.7b/lens_meta.json",
+                          lambda d: d.__setitem__("num_layers", 30)), "layers"),
+    (lambda r: _edit_csv(r / "results/main_table/main_table.csv",
+                         lambda f: f.loc.__setitem__((0, "n"), 2999)), "held-out rows evaluate"),
+    (lambda r: _edit_csv(r / "results/main_table/main_table.csv",
+                         lambda f: f.loc.__setitem__((f["model"] == "smollm2", "n_wrong"), 2000)), "wrong count"),
+    (lambda r: _edit_json(r / "results/main_table/main_table_meta.json",
+                          lambda d: d["counts"]["qwen"].__setitem__("missing", 3)), "does not cover"),
+    (lambda r: _edit_json(r / "results/main_table/main_table_meta.json",
+                          lambda d: d.__setitem__("git_commit", "0" * 40)), "main table was made at"),
+    (lambda r: _edit_json(r / "results/main_table/main_table_meta.json",
+                          lambda d: d["runs"]["smollm2"].__setitem__("model_revision", "f" * 40)), "detector is for revision"),
+    (lambda r: _edit_csv(r / "results/precision/precision_full.csv",
+                         lambda f: f.loc.__setitem__((0, "n_correct"), 976)), "precision table"),
+])
+def test_disagreeing_sources_are_refused(full_root, change, message):
+    change(full_root)
+    with pytest.raises(ValueError, match=message):
+        paper_numbers(full_root)
+
+
+def test_config_revision_change_after_collect_is_refused(full_root):
+    path = full_root / "configs/smollm2_fp16_test.yaml"
+    config = yaml.safe_load(path.read_text())
+    config["model"]["revision"] = "f" * 40
+    path.write_text(yaml.safe_dump(config))
+    with pytest.raises(ValueError, match="different revisions"):
+        paper_numbers(full_root)
+
+
+def test_empty_value_in_run_summary_is_refused(full_root):
+    _edit_csv(full_root / SUMMARY, lambda f: f.__setitem__("torch", f["torch"].where(f.index != 3)))
+    with pytest.raises(ValueError, match="empty values in \\['torch'\\]"):
+        paper_numbers(full_root)
+
+
+def test_subset_rows_on_different_questions_are_refused(full_root):
+    def edit(f):
+        f.loc[(f["evaluated_on"] == "semantic-entropy subset") & (f["method"] == "semantic_entropy"), "n"] = 499
+    _edit_csv(full_root / "results/main_table/main_table.csv", edit)
+    with pytest.raises(ValueError, match="same questions"):
+        paper_numbers(full_root)
+
+
+def test_selected_row_without_a_feature_set_is_refused(full_root):
+    def edit(f):
+        f.loc[(f["model"] == "qwen") & (f["method"] == "selected"), "selected_feature_set"] = None
+    _edit_csv(full_root / "results/main_table/main_table.csv", edit)
+    with pytest.raises(ValueError, match="no variant or feature set"):
+        paper_numbers(full_root)
+
+
+def test_audit_labels_that_do_not_add_up_are_refused(root):
+    labels = ["clear_error"] * 6 + ["paraphrase"] * 3 + ["ambiguous"]
+    _audit_files(root, labels)
+    _edit_json(root / "data/audit_summary.json", lambda d: d.__setitem__("n", 11))
+    with pytest.raises(ValueError, match="add up"):
+        paper_numbers(root)
+
+
+def test_audit_csv_that_differs_from_its_summary_is_refused(root):
+    labels = ["clear_error"] * 6 + ["paraphrase"] * 3 + ["ambiguous"]
+    _audit_files(root, labels)
+    _edit_csv(root / "data/audit.csv", lambda f: f.loc.__setitem__((0, "label"), "paraphrase"))
+    with pytest.raises(ValueError, match="do not match audit_summary.json"):
+        paper_numbers(root)
