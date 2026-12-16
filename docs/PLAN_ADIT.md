@@ -73,6 +73,12 @@ Values: `lens, gen_token_id, final_top_token_id, top_token_id, p_top, p_final_to
 - Experimental setup: the models, the 1,000/1,000/3,000 partition, and the disjoint lens prompts. Then greedy decoding, alias grading, and the audit. Then what is cached per layer and token.
 - My section ends where a question has a grade and a cached trace. Amaan's begins there.
 
+`matched_alias` is filled for strict and lenient matches. Use `match_type` or `correct_strict` to tell them apart, never `matched_alias IS NOT NULL`. `answer_char_start` and `answer_char_end` index into `raw_output`.
+
+`answers.parquet` also carries `question`, `aliases`, `prompt_token_ids` and `stopped_by` (eos, newline or length) so a grade can be traced without reloading the dataset.
+
+**`manifest.json`** also records `generation_settings` (every decoding knob, set explicitly) and `hub_generation_config_replaced`. Hub defaults are replaced at load time because Qwen2.5 ships `repetition_penalty 1.1`, `top_k 20`, `top_p 0.8` and `temperature 0.7`, which would otherwise leak into greedy decoding.
+
 ### Paper numbers
 
 The paper is drafted outside git (`paper/` is ignored) and submitted separately. The numbers it cites come from files in git, so each one can be rebuilt from the repo.
@@ -84,15 +90,10 @@ python scripts/paper_numbers.py collect --outputs /path/to/ddk-outputs
 python scripts/paper_numbers.py write
 ```
 
-- `collect` copies `main_table/main_table.csv` and its meta, both `lens_meta.json` files and the six fp16 greedy run manifests into `results/`. It checks each fp16 run against `data/splits.csv` and its config (model and tokenizer revision, precision, split, seed, batch size, question order, splits hash, greedy, logit lens) and summarizes it in `results/fp16_runs/run_summary.csv`: answers, strict and lenient correct, empty answers, answer-token counts, and the alignment gaps.
+- `collect` copies `main_table/main_table.csv` and its meta, both `lens_meta.json` files and the six fp16 greedy run manifests into `results/`. It checks each fp16 run against `data/splits.csv`, its config and the code (model and tokenizer revision, precision, split, seed, batch size, max new tokens, question order and count, splits hash, greedy, logit lens, grader and prompt version) and refuses a manifest that does not record its GPU, library versions, commit, dataset revision or layer count. It summarizes each run in `results/fp16_runs/run_summary.csv`: answers, strict and lenient correct, empty answers, answer-token counts, and the alignment gaps. If any source is missing or any run fails a check, it writes nothing.
 - `write` reads `data/`, `configs/`, the grader constants and `results/`. A number whose source is missing becomes `\pending{...}`, which prints in red. The audit numbers wait for `data/audit_summary.json` and `data/audit_second_pass.csv` from `amaan/audit`.
-- It refuses inconsistent sources instead of picking one: split counts that disagree with `splits_meta.json`, a lens that did not pass, runs from different commits or GPUs, a missing run, two lenses trained on different sizes, or audit shares that differ by model.
-
-`matched_alias` is filled for strict and lenient matches. Use `match_type` or `correct_strict` to tell them apart, never `matched_alias IS NOT NULL`. `answer_char_start` and `answer_char_end` index into `raw_output`.
-
-`answers.parquet` also carries `question`, `aliases`, `prompt_token_ids` and `stopped_by` (eos, newline or length) so a grade can be traced without reloading the dataset.
-
-**`manifest.json`** also records `generation_settings` (every decoding knob, set explicitly) and `hub_generation_config_replaced`. Hub defaults are replaced at load time because Qwen2.5 ships `repetition_penalty 1.1`, `top_k 20`, `top_p 0.8` and `temperature 0.7`, which would otherwise leak into greedy decoding.
+- `write` checks the sources against each other every time, since `configs/`, `data/` and `results/` can change after `collect`. It refuses: split counts that disagree with `splits_meta.json`, run, lens or detector revisions that differ from the configs, a dataset revision that differs from `splits_meta.json`, a grader or prompt version the code no longer has, a lens that did not pass or was trained on another `splits.csv`, layer counts that differ, a main table that does not cover all test questions or whose wrong counts differ from the test runs, a precision fp16 row that differs from the Qwen run, runs from different commits or GPUs, a missing run, empty values, two lenses trained on different sizes, audit labels that do not add up or do not match `audit.csv`, and audit shares that differ by model.
+- The answer-token, single-token and first-content ranges span all six runs (fit, val and test for both models).
 
 ## Tuned lens
 

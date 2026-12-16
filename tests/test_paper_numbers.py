@@ -472,3 +472,61 @@ def test_audit_csv_that_differs_from_its_summary_is_refused(root):
     _edit_csv(root / "data/audit.csv", lambda f: f.loc.__setitem__((0, "label"), "paraphrase"))
     with pytest.raises(ValueError, match="do not match audit_summary.json"):
         paper_numbers(root)
+
+
+# --- collect, end to end ----------------------------------------------------------------
+
+def _fake_outputs(tmp: Path) -> Path:
+    """A ddk-outputs folder with the six paper runs at full size, plus the main table and lens metas."""
+    outputs = tmp / "ddk-outputs"
+    splits_csv = ROOT / "data/splits.csv"
+    splits = pd.read_csv(splits_csv, dtype={"question_id": str})
+    for run_id in paper.paper_run_ids():
+        config = yaml.safe_load(paper._config_for(run_id, ROOT / "configs").read_text())
+        ids = splits.loc[splits["split"] == config["data"]["split"], "question_id"].tolist()
+        model = config["model"]
+        run = _fake_run(outputs, run_id, ids[:3], splits_csv, model_name=model["name"],
+                        model_revision=model["revision"], tokenizer_revision=model["revision"], n_questions=len(ids))
+        n = len(ids)
+        pd.DataFrame({
+            "question_id": ids,
+            "answer_token_start": [0] * n,
+            "answer_token_end": [2] * n,
+            "first_content_token_idx": pd.array([0] * n, dtype="Int64"),
+            "correct_strict": [int(i % 3 == 0) for i in range(n)],
+            "correct_lenient": [int(i % 3 == 0) for i in range(n)],
+            "trace_status": ["ok"] * n,
+        }).to_parquet(run / "answers.parquet", index=False)
+    for rel in ("main_table/main_table.csv", "main_table/main_table_meta.json",
+                "lens/qwen25-1.5b/lens_meta.json", "lens/smollm2-1.7b/lens_meta.json"):
+        (outputs / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / "results" / rel, outputs / rel)
+    return outputs
+
+
+def test_collect_copies_and_summarizes_every_paper_run(tmp_path):
+    outputs, results = _fake_outputs(tmp_path), tmp_path / "results"
+    written = collect(outputs, results, ROOT / "data/splits.csv", ROOT / "configs")
+    assert {p.relative_to(results).as_posix() for p in written} == {
+        "main_table/main_table.csv", "main_table/main_table_meta.json",
+        "lens/qwen25-1.5b/lens_meta.json", "lens/smollm2-1.7b/lens_meta.json",
+        "fp16_runs/run_summary.csv", *(f"fp16_runs/{r}/manifest.json" for r in paper.paper_run_ids())}
+    for rel in ("main_table/main_table.csv", "fp16_runs/smollm2-1.7b_fp16_val/manifest.json"):
+        source = outputs / (rel if rel.startswith("main") else "outputs/" + rel.split("/", 1)[1])
+        assert (results / rel).read_bytes() == source.read_bytes()
+    summary = pd.read_csv(results / "fp16_runs/run_summary.csv")
+    assert summary["run_id"].tolist() == paper.paper_run_ids()
+    assert summary["n_answers"].tolist() == [1000, 1000, 3000] * 2
+    assert summary["n_correct_strict"].tolist() == [334, 334, 1000] * 2
+    assert summary["model_revision"].str[:7].tolist() == ["989aa79"] * 3 + ["31b70e2"] * 3
+    assert not summary.isna().any().any()
+
+
+def test_collect_writes_nothing_when_one_run_does_not_match(tmp_path):
+    outputs, results = _fake_outputs(tmp_path), tmp_path / "results"
+    answers = outputs / "outputs/smollm2-1.7b_fp16_test/answers.parquet"
+    frame = pd.read_parquet(answers)
+    frame.iloc[::-1].to_parquet(answers, index=False)  # same questions, wrong order
+    with pytest.raises(ValueError, match="smollm2-1.7b_fp16_test: question ids"):
+        collect(outputs, results, ROOT / "data/splits.csv", ROOT / "configs")
+    assert not results.exists()
