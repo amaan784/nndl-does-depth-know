@@ -1,0 +1,82 @@
+{
+  "run_id": "smollm2-1.7b_fp16_fit",
+  "started_utc": "2026-12-09T06:43:41+00:00",
+  "git_commit": "8c374ff0ef6e7de8ad8c317bf6280aeb75ad3fb1",
+  "git_dirty": false,
+  "finished_utc": "2026-12-09T06:46:24+00:00",
+  "model_name": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+  "model_revision": "31b70e2e869a7173562077fd711b654946d38674",
+  "tokenizer_revision": "31b70e2e869a7173562077fd711b654946d38674",
+  "precision": "fp16",
+  "dtype": "float16",
+  "device": "cuda",
+  "num_layers": 24,
+  "split": "fit",
+  "n_questions": 1000,
+  "seed": 0,
+  "decoding": {
+    "max_new_tokens": 32,
+    "do_sample": false,
+    "temperature": 1.0,
+    "num_samples": 1
+  },
+  "generation_settings": {
+    "max_new_tokens": 32,
+    "do_sample": false,
+    "temperature": 1.0,
+    "top_k": null,
+    "top_p": 1.0,
+    "repetition_penalty": 1.0,
+    "num_return_sequences": 1
+  },
+  "hub_generation_config_replaced": {
+    "pad_token_id": 2,
+    "bos_token_id": 1,
+    "eos_token_id": 2,
+    "_from_model_config": true,
+    "transformers_version": "5.26.0"
+  },
+  "quantization": null,
+  "batch_size": 8,
+  "prompt_version": "v1",
+  "grader_version": "v2",
+  "cache_schema_version": 1,
+  "dataset": "mandarjoshi/trivia_qa",
+  "dataset_subset": "rc.nocontext",
+  "dataset_revision": "0f7faf33a3908546c6fd5b73a660e0f8ff173c2f",
+  "splits_file_sha256": "8289957a9b17de79bc650af4ccefb7d40a3d429dfa0e2b65da7293aab5362b4c",
+  "versions": {
+    "python": "3.12.10",
+    "torch": "2.9.1+cu128",
+    "transformers": "5.26.0",
+    "bitsandbytes": "0.50.2"
+  },
+  "platform": "Linux-4.19.0-gvisor-x86_64-with-glibc2.36",
+  "lens": "logit",
+  "lens_meta": null,
+  "lens_precision": null,
+  "lens_precision_matches_run": true,
+  "token_layers_rows": 72912,
+  "cache_device": "cuda:0",
+  "cache_finished_utc": "2026-12-09T06:46:24+00:00",
+  "cache_git_commit": "8c374ff0ef6e7de8ad8c317bf6280aeb75ad3fb1",
+  "cache_git_dirty": false,
+  "checkpoints": 2,
+  "sessions": [
+    {
+      "started_utc": "2026-12-09T06:43:41+00:00",
+      "device": "cuda",
+      "accelerator": "NVIDIA L4",
+      "platform": "Linux-4.19.0-gvisor-x86_64-with-glibc2.36",
+      "versions": {
+        "python": "3.12.10",
+        "torch": "2.9.1+cu128",
+        "transformers": "5.26.0",
+        "bitsandbytes": "0.50.2"
+      },
+      "git_commit": "8c374ff0ef6e7de8ad8c317bf6280aeb75ad3fb1",
+      "git_dirty": false
+    }
+  ],
+  "mixed_environment": false
+}
