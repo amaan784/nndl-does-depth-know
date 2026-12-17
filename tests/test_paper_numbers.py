@@ -442,6 +442,13 @@ PINNED = {
     "QwenSelOutGap": r"\ensuremath{-}0.011", "QwenSelOutGapLow": r"\ensuremath{-}0.017",
     "SmolNQSelOutGapHigh": r"\ensuremath{-}0.009", "QwenOutEntGap": r"\ensuremath{-}0.007",
     "QwenNQOutAllGapHigh": "+0.008", "SubsetOutAUROC": "0.862", "MatchedOutFourBitGap": r"\ensuremath{-}0.032",
+    # the detector minus the baseline without length, and minus confidence with length
+    "QwenShortAUROC": "0.832", "QwenNQSelShortGap": "+0.042", "QwenNQSelShortGapLow": "+0.028",
+    "SmolSelShortGapLow": r"\ensuremath{-}0.005", "SmolNQSelTwoGap": r"\ensuremath{-}0.023",
+    "QwenSelTwoGapHigh": "+0.010",
+    # every layer but the last, and its gap to final confidence
+    "QwenEarlyAUROC": "0.769", "SmolNQEarlyAUROC": "0.713", "QwenEarlyConfGap": r"\ensuremath{-}0.035",
+    "QwenNQEarlyConfGapHigh": "+0.029", "SmolEarlyConfGapLow": r"\ensuremath{-}0.075",
     # the detector minus final confidence, between answers of one length
     "QwenSameSelGap": r"\ensuremath{-}0.002", "SmolSameSelGapHigh": r"\ensuremath{-}0.006",
     "SmolNQSameConfAUROC": "0.822", "SmolNQSameSelAUROC": "0.802",
@@ -496,6 +503,12 @@ def _edit_json(path: Path, edit) -> None:
     path.write_text(json.dumps(data))
 
 
+def _edit_output_table(root: Path, name: str, method: str, column: str, value) -> None:
+    """change one method's cells in a copied output baseline table"""
+    _edit_csv(root / f"results/output_baseline/{name}.csv",
+              lambda frame: frame.loc.__setitem__((frame["method"] == method, column), value))
+
+
 def test_committed_sources_agree(full_root):
     paper.check_sources(paper.Sources(full_root))
 
@@ -547,12 +560,19 @@ SUMMARY = "results/fp16_runs/run_summary.csv"
     (lambda r: _edit_json(r / "results/precision/precision_meta.json",
                           lambda d: d["source_file_sha256"].__setitem__("frozen/qwen25-1.5b/frozen_config.yaml", "0" * 64)),
      "different frozen detectors"),
-    (lambda r: _edit_csv(r / "results/output_baseline/output_baseline.csv",
-                         lambda f: f.loc.__setitem__((f["method"] == "selected", "auroc"), 0.84)),
-     "output baseline's smollm2 natural questions selected AUROC differs"),
+    (lambda r: _edit_output_table(r, "output_baseline", "selected", "auroc", 0.84), "natural questions selected row differs"),
+    (lambda r: _edit_output_table(r, "output_baseline", "confidence", "auroc_high", 0.9), "confidence row differs"),
+    (lambda r: _edit_output_table(r, "output_baseline", "logprob", "n", 2999), "held-out logprob row differs"),
+    (lambda r: _edit_output_table(r, "output_baseline", "selected", "gap_to_output", 0.011), "selected gap_to_output does not fit"),
+    (lambda r: _edit_output_table(r, "output_baseline", "output", "detector_gap_low", 0.5), "output gap_to_detector does not fit"),
+    (lambda r: _edit_output_table(r, "same_length", "selected", "gap_to_confidence", 0.01), "same-length table's .* does not fit"),
     (lambda r: _edit_csv(r / "results/output_baseline/output_precision.csv",
-                         lambda f: f.loc.__setitem__((f["precision"] == "int4", "auroc_delta"), 0.0)),
-     "matched 4-bit change differs"),
+                         lambda f: f.loc.__setitem__((f["questions"] == "all", "auroc"), 0.8)), "all int4 detector row differs"),
+    (lambda r: _edit_csv(r / "results/output_baseline/output_precision.csv",
+                         lambda f: f.loc.__setitem__((f["precision"] == "int8", "auroc_delta"), 0.0)),
+     "matched int8 detector row differs"),
+    (lambda r: _edit_json(r / "results/output_baseline/output_baseline_meta.json",
+                          lambda d: d["models"].pop("smollm2")), "another frozen smollm2 detector"),
     (lambda r: _edit_json(r / "results/output_baseline/output_baseline_meta.json",
                           lambda d: d["models"]["qwen"]["source_file_sha256"].__setitem__("frozen_config.yaml", "0" * 64)),
      "another frozen qwen detector"),
