@@ -1,6 +1,7 @@
 """Failure audit: sampling, label validation, regrading, summary, and the frozen grader."""
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -295,6 +296,19 @@ def test_grader_is_frozen_after_the_audit():
     assert frozen["grader_version"] == GRADER_VERSION
     assert behavior_sha256(regrade(audit)) == frozen["grader_behavior_sha256"], "grading behavior changed after the audit"
     assert summarize(audit, meta) == frozen
+
+
+def test_the_behavior_hash_is_the_same_on_windows_and_unix(monkeypatch):
+    graded = pd.DataFrame({"audit_id": ["a000", "a001"], "extracted_answer": ["Paris", "Lyon"],
+                           "correct_strict": [0, 0], "correct_lenient": [1, 0], "match_type": ["lenient", ""]})
+    hashes = []
+    for ending in ("\n", "\r\n"):
+        # pandas ends csv lines with the platform's own line ending by default
+        monkeypatch.setattr(os, "linesep", ending)
+        hashes.append(behavior_sha256(graded))
+    assert hashes[0] == hashes[1]
+    # it still changes when one grade does
+    assert behavior_sha256(graded.assign(correct_lenient=[0, 0])) != hashes[0]
 
 
 @pytest.mark.skipif(not (ROOT / "data" / "audit_second_pass.csv").exists(), reason="no second pass")
