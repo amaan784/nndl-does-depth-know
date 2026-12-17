@@ -1,0 +1,183 @@
+{
+  "status": "exploratory, designed after the held-out results were seen",
+  "reference": "output",
+  "models": {
+    "qwen": {
+      "variant": "aggregate",
+      "selected_feature_set": "entropy_resid",
+      "label": "correct_strict",
+      "counts": {
+        "fit": 1000,
+        "validation": 1000,
+        "held-out": {
+          "test_questions": 3000,
+          "evaluated": 3000,
+          "excluded": {},
+          "missing": 0
+        },
+        "natural questions": {
+          "test_questions": 3606,
+          "evaluated": 3606,
+          "excluded": {},
+          "missing": 0
+        }
+      },
+      "validation_l2": {
+        "output": 10.0,
+        "output_no_length": 1.0,
+        "confidence_and_length": 1000.0,
+        "output_plus_entropy": 1.0,
+        "output_plus_scalars": 1.0,
+        "output_plus_all_layers": 100.0
+      },
+      "output_detector": {
+        "columns": [
+          "ent_resid_28",
+          "final_conf",
+          "mean_logprob",
+          "n_tokens"
+        ],
+        "mean": [
+          1.3065508002536175,
+          0.6912842833136572,
+          -0.5256011908745977,
+          3.015
+        ],
+        "scale": [
+          1.0038115273098405,
+          0.2130288022855513,
+          0.4475254013886785,
+          1.8597782125834252
+        ],
+        "weights": [
+          2.1531253738296408,
+          0.5623326926151414,
+          -0.6215187101608053,
+          0.9247102397037777
+        ],
+        "bias": 1.6203224755620194,
+        "l2": 1.0,
+        "iterations": 8
+      },
+      "bootstrap": {
+        "seed": 0,
+        "replicates": 1000,
+        "confidence": 0.95
+      },
+      "source_file_sha256": {
+        "frozen_config.yaml": "0d3f82c0fa5f34eb541c7562fc3826110f8cee4d80abb628dc0852a613eb25cf",
+        "qwen25-1.5b_fp16_fit_tuned/features.parquet": "3991e413725648f3596d1b47785a5c585db93d25bc3d92cae444b597845da752",
+        "qwen25-1.5b_fp16_fit_tuned/features_meta.json": "7a5dcf7f86897a228ed811bef982612b2b2975e291a9822992b5553d4abd23a2",
+        "qwen25-1.5b_fp16_val_tuned/features.parquet": "deeecf4d23805ea0a841b7478ad156bc0b605507e9edd72a4908080f2efca72b",
+        "qwen25-1.5b_fp16_val_tuned/features_meta.json": "1953b169163c890b1c1c74e76d6a218d44b93149b9c3ebe37a0bfa645529c0bf",
+        "qwen25-1.5b_fp16_test_tuned/features.parquet": "a2a94aa0aea45d270c9c6fc19ea07d4ecd385ec838c23451a9783582d5c1921c",
+        "qwen25-1.5b_fp16_test_tuned/features_meta.json": "76f90df51aacedfbfb0f8dd4fdb00911bcc6f3362589f8512bed99d842344d13",
+        "qwen25-1.5b_fp16_nq_tuned/features.parquet": "923a19dd59c02f4af6950627a627df7adbcd5d6219547362dd485e18a94e3ac8",
+        "qwen25-1.5b_fp16_nq_tuned/features_meta.json": "c0fb8cfec72c63a20e2a1f5a750bd80c30f6a3635e1e6cc046533e2f3adf0da9",
+        "semantic_entropy.parquet": "491ef8ad2b494017553fc6d4f6a3aab6c32f02414fb43bed5d6ec5b3d937735e",
+        "qwen25-1.5b_fp16_test_tuned/answers.parquet": "a9d7f4751458a95fc858032122540d6703f58afa755b461c68f757c62d5df484",
+        "qwen25-1.5b_int8_test_tuned/answers.parquet": "2816e836417ff581f3dfe14906719bdd424030aceccd32f0a6f88cf5e3331fbd",
+        "qwen25-1.5b_int8_test_tuned/features.parquet": "ea42c49bdcbb4cc03cad803bb01fbe7a90da5484ff0dd118eda762bf92709ce9",
+        "qwen25-1.5b_int4_test_tuned/answers.parquet": "948915288e320bf517525c395c9cd2496ef5114670e7b78faf2627289c7edfc7",
+        "qwen25-1.5b_int4_test_tuned/features.parquet": "b83f08c9dedbe0434c5ce29f0eac936d3007f7bcd01fee410c0ba9b0b2587550"
+      }
+    },
+    "smollm2": {
+      "variant": "aggregate",
+      "selected_feature_set": "scalars+entropy_resid",
+      "label": "correct_strict",
+      "counts": {
+        "fit": 1000,
+        "validation": 1000,
+        "held-out": {
+          "test_questions": 3000,
+          "evaluated": 3000,
+          "excluded": {},
+          "missing": 0
+        },
+        "natural questions": {
+          "test_questions": 3606,
+          "evaluated": 3606,
+          "excluded": {},
+          "missing": 0
+        }
+      },
+      "validation_l2": {
+        "output": 1.0,
+        "output_no_length": 1.0,
+        "confidence_and_length": 1.0,
+        "output_plus_entropy": 10.0,
+        "output_plus_scalars": 1.0,
+        "output_plus_all_layers": 100.0
+      },
+      "output_detector": {
+        "columns": [
+          "ent_resid_24",
+          "final_conf",
+          "mean_logprob",
+          "n_tokens"
+        ],
+        "mean": [
+          1.5270527016044606,
+          0.6506211030514596,
+          -0.626747123317324,
+          3.038
+        ],
+        "scale": [
+          1.0012265335041404,
+          0.2163531247611796,
+          0.48937652171416546,
+          1.797374752242837
+        ],
+        "weights": [
+          1.2935892503495996,
+          0.2018010154990878,
+          -0.9621412969081593,
+          1.0197768918865464
+        ],
+        "bias": 1.6145035645007992,
+        "l2": 1.0,
+        "iterations": 7
+      },
+      "bootstrap": {
+        "seed": 0,
+        "replicates": 1000,
+        "confidence": 0.95
+      },
+      "source_file_sha256": {
+        "frozen_config.yaml": "c1051449ea8a00927842f398164b547ffbb812797a9781c7fe6195613959124c",
+        "smollm2-1.7b_fp16_fit_tuned/features.parquet": "572d11766554470ec0a222035f7cb93b2a8391ad43fc7e2ccf51eb53b5df19f7",
+        "smollm2-1.7b_fp16_fit_tuned/features_meta.json": "1c5bb0ee2ad54ce91e423171ee67485c1f2efba84ba8a764ae5fe4c2e67d1d48",
+        "smollm2-1.7b_fp16_val_tuned/features.parquet": "eb75792548df2699485aba9185f98c44019c6dbe5f8715a4b489bc96d112b8d6",
+        "smollm2-1.7b_fp16_val_tuned/features_meta.json": "ecaa818fb61415d7b484896e8742bbb21de828e822065fa5df082e72901bf276",
+        "smollm2-1.7b_fp16_test_tuned/features.parquet": "e6036c729104ab54a9cf557baab0842ad01018acf4a2e8ac3fe5cbc5985dbe35",
+        "smollm2-1.7b_fp16_test_tuned/features_meta.json": "05169b5287e9c69551012cdfe6a6ad40708337aae0edfebfeae342a83b47a567",
+        "smollm2-1.7b_fp16_nq_tuned/features.parquet": "8fb2337c9ed9278e0c4bb10b9aa3891109c104c60a6def176c3792ec0173c850",
+        "smollm2-1.7b_fp16_nq_tuned/features_meta.json": "85f5240dc07d1e9129455d889e4dd4d52f73e76b46e932725889517fcb037096"
+      }
+    }
+  },
+  "question_files": {
+    "held-out": {
+      "file": "splits.csv",
+      "sha256": "8289957a9b17de79bc650af4ccefb7d40a3d429dfa0e2b65da7293aab5362b4c"
+    },
+    "natural questions": {
+      "file": "nq_open.csv",
+      "sha256": "f958dd3d16f45428c982c98d2489ef52af6a3a0ecde41858cb902ef597d24d38"
+    }
+  },
+  "l2_rules": {
+    "fixed": 1.0,
+    "validation": [
+      1.0,
+      10.0,
+      100.0,
+      1000.0
+    ]
+  },
+  "numpy_version": "2.2.6",
+  "pandas_version": "2.3.3",
+  "git_commit": "545826eb76f8722277b17e816c92ccfd8e95fc30",
+  "git_dirty": false
+}
