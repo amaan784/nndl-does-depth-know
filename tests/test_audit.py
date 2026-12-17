@@ -382,10 +382,21 @@ def test_the_final_label_is_the_majority():
     edited.loc["a000", "label"] = "ambiguous"
     assert "a000" not in blind.index
     assert _unsettled(edited, second, blind) == ["a000", "a074"]
-    # three different labels settle nothing
+    # two labels that differ, or three, settle nothing
+    tied = second.copy()
+    tied.loc["a000", "label"] = "ambiguous"
+    assert _unsettled(audit, tied, blind) == ["a000"]
     split = blind.copy()
     split.loc["a041", "label"] = "paraphrase"
     assert _unsettled(audit, second, split) == ["a041"]
+
+    # the blind check alone would give the same paraphrase shares
+    by_hand = audit["first_pass_label"].copy()
+    by_hand.update(blind["label"])
+    for model, share in (("qwen2.5-1.5b", 6), ("smollm2-1.7b", 5)):
+        rows = audit["model"] == model
+        assert (by_hand[rows] == "paraphrase").sum() == share
+        assert (audit["label"][rows] == "paraphrase").sum() == share
 
 
 def test_an_invalid_first_pass_label_is_reported():
