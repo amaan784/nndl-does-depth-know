@@ -198,3 +198,41 @@ def test_em_dash_caught_and_deleted_file_skipped(scratch_repo):
     _track(scratch_repo, "gone.md", "fine")
     (scratch_repo / "gone.md").unlink()  # deleted but not committed
     assert md_with_em_dash(scratch_repo) == ["bad.md"]
+
+
+# --- line endings ---------------------------------------------------------------------
+
+def _windows_checkout(repo: Path, name: str, data: bytes) -> bytes:
+    """Commit data as name, then check it out again as git on Windows would and return the bytes."""
+    shutil.copy(ROOT / ".gitattributes", repo / ".gitattributes")
+    (repo / name).write_bytes(data)
+    _git(repo, "add", "-f", ".gitattributes", name).check_returncode()
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x").check_returncode()
+    _git(repo, "config", "core.autocrlf", "true").check_returncode()
+    _git(repo, "config", "core.eol", "crlf").check_returncode()
+    (repo / name).unlink()
+    _git(repo, "checkout", "--", name).check_returncode()
+    return (repo / name).read_bytes()
+
+
+def test_hashed_text_files_check_out_with_lf_on_windows(scratch_repo):
+    """Runs record the sha256 of data/splits.csv. A CRLF checkout would change it and fail every check."""
+    assert _windows_checkout(scratch_repo, "splits.csv", b"question_id,split\nq1,fit\n") == b"question_id,split\nq1,fit\n"
+
+
+def test_crlf_text_is_stored_and_checked_out_as_lf(scratch_repo):
+    assert _windows_checkout(scratch_repo, "notes.md", b"a\r\nb\r\n") == b"a\nb\n"
+
+
+def test_binary_files_keep_their_bytes(scratch_repo):
+    data = b"PAR1\x00\r\n\x00\x01"
+    assert _windows_checkout(scratch_repo, "cache.bin", data) == data
+
+
+def test_repo_text_files_are_lf_everywhere():
+    _require_git(ROOT)
+    for path in ("data/splits.csv", "data/audit.csv", "configs/qwen_fp16_test.yaml", "ddk/audit.py"):
+        out = _git(ROOT, "check-attr", "eol", "--", path)
+        assert out.stdout.decode().strip().endswith("eol: lf"), out.stdout
+    index = _git(ROOT, "ls-files", "--eol").stdout.decode().splitlines()
+    assert not [line for line in index if line.split()[0] in ("i/crlf", "i/mixed")]
