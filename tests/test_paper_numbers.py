@@ -436,6 +436,22 @@ PINNED = {
     # every test question. the labels change with the precision too, so this is another comparison
     "FullAUROCEightBit": "0.835", "FullAUROCFourBit": "0.835", "FullFourBitGap": r"\ensuremath{-}0.001",
     "FullFourBitGapLow": r"\ensuremath{-}0.015", "FullFourBitGapHigh": "+0.012",
+    # the output baseline on both question sets, and the detector minus it
+    "QwenOutAUROC": "0.846", "SmolOutAUROC": "0.829", "QwenNQOutAUROC": "0.828", "SmolNQOutAUROC": "0.809",
+    "QwenNQSelAUROC": "0.817", "SmolNQConfAUROC": "0.759", "SmolTwoAUROC": "0.823", "QwenNQTwoAUROC": "0.833",
+    "QwenSelOutGap": r"\ensuremath{-}0.011", "QwenSelOutGapLow": r"\ensuremath{-}0.017",
+    "SmolNQSelOutGapHigh": r"\ensuremath{-}0.009", "QwenOutEntGap": r"\ensuremath{-}0.007",
+    "QwenNQOutAllGapHigh": "+0.008", "SubsetOutAUROC": "0.862", "MatchedOutFourBitGap": r"\ensuremath{-}0.032",
+    # the detector minus the baseline without length, and minus confidence with length
+    "QwenShortAUROC": "0.832", "QwenNQSelShortGap": "+0.042", "QwenNQSelShortGapLow": "+0.028",
+    "SmolSelShortGapLow": r"\ensuremath{-}0.005", "SmolNQSelTwoGap": r"\ensuremath{-}0.023",
+    "QwenSelTwoGapHigh": "+0.010",
+    # every layer but the last, and its gap to final confidence
+    "QwenEarlyAUROC": "0.769", "SmolNQEarlyAUROC": "0.713", "QwenEarlyConfGap": r"\ensuremath{-}0.035",
+    "QwenNQEarlyConfGapHigh": "+0.029", "SmolEarlyConfGapLow": r"\ensuremath{-}0.075",
+    # the detector minus final confidence, between answers of one length
+    "QwenSameSelGap": r"\ensuremath{-}0.002", "SmolSameSelGapHigh": r"\ensuremath{-}0.006",
+    "SmolNQSameConfAUROC": "0.822", "SmolNQSameSelAUROC": "0.802",
     # lenses: means over layers 1 to L-1, the last (identity) layer left out
     "QwenLayers": "28", "SmolLayers": "24", "LensTrainN": "4{,}500", "LensHoldoutN": "500",
     "QwenKLLogitMean": "9.0", "QwenKLTunedMean": "2.0", "SmolKLLogitMean": "22.7", "SmolKLTunedMean": "2.1",
@@ -485,6 +501,12 @@ def _edit_json(path: Path, edit) -> None:
     data = json.loads(path.read_text())
     edit(data)
     path.write_text(json.dumps(data))
+
+
+def _edit_output_table(root: Path, name: str, method: str, column: str, value) -> None:
+    """change one method's cells in a copied output baseline table"""
+    _edit_csv(root / f"results/output_baseline/{name}.csv",
+              lambda frame: frame.loc.__setitem__((frame["method"] == method, column), value))
 
 
 def test_committed_sources_agree(full_root):
@@ -538,11 +560,36 @@ SUMMARY = "results/fp16_runs/run_summary.csv"
     (lambda r: _edit_json(r / "results/precision/precision_meta.json",
                           lambda d: d["source_file_sha256"].__setitem__("frozen/qwen25-1.5b/frozen_config.yaml", "0" * 64)),
      "different frozen detectors"),
+    (lambda r: _edit_output_table(r, "output_baseline", "selected", "auroc", 0.84), "natural questions selected row differs"),
+    (lambda r: _edit_output_table(r, "output_baseline", "confidence", "auroc_high", 0.9), "confidence row differs"),
+    (lambda r: _edit_output_table(r, "output_baseline", "logprob", "n", 2999), "held-out logprob row differs"),
+    (lambda r: _edit_output_table(r, "output_baseline", "selected", "gap_to_output", 0.011), "selected gap_to_output does not fit"),
+    (lambda r: _edit_output_table(r, "output_baseline", "output", "detector_gap_low", 0.5), "output gap_to_detector does not fit"),
+    (lambda r: _edit_output_table(r, "same_length", "selected", "gap_to_confidence", 0.01), "same-length table's .* does not fit"),
+    (lambda r: _edit_csv(r / "results/output_baseline/output_precision.csv",
+                         lambda f: f.loc.__setitem__((f["questions"] == "all", "auroc"), 0.8)), "all int4 detector row differs"),
+    (lambda r: _edit_csv(r / "results/output_baseline/output_precision.csv",
+                         lambda f: f.loc.__setitem__((f["precision"] == "int8", "auroc_delta"), 0.0)),
+     "matched int8 detector row differs"),
+    (lambda r: _edit_json(r / "results/output_baseline/output_baseline_meta.json",
+                          lambda d: d["models"].pop("smollm2")), "another frozen smollm2 detector"),
+    (lambda r: _edit_json(r / "results/output_baseline/output_baseline_meta.json",
+                          lambda d: d["models"]["qwen"]["source_file_sha256"].__setitem__("frozen_config.yaml", "0" * 64)),
+     "another frozen qwen detector"),
+    (lambda r: (r / "results/output_baseline/same_length.csv").unlink(), "has no same_length.csv"),
 ])
 def test_disagreeing_sources_are_refused(full_root, change, message):
     change(full_root)
     with pytest.raises(ValueError, match=message):
         paper_numbers(full_root)
+
+
+def test_the_output_baseline_numbers_wait_for_its_table(full_root):
+    full = paper_numbers(full_root)
+    shutil.rmtree(full_root / "results/output_baseline")
+    waiting = paper_numbers(full_root)
+    assert set(waiting) == set(full)
+    assert waiting["QwenOutAUROC"].startswith(r"\pending{") and waiting["QwenSelAUROC"] == "0.835"
 
 
 def test_config_revision_change_after_collect_is_refused(full_root):

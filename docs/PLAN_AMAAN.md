@@ -19,6 +19,7 @@ ddk/
   semantic_entropy.py  # fixed test subset, meaning clusters, semantic entropy per question
   selection.py     # saved features -> feature_spec.yaml, validation_results.csv, frozen_config.yaml
   main_table.py    # held-out scores, paired intervals, risk-coverage, semantic-entropy subset
+  output_baseline.py   # a baseline from the last layer and the answer length, against the frozen detector
 scripts/
   build_features.py
   score.py
@@ -27,6 +28,7 @@ scripts/
   semantic_entropy.py
   select_detector.py
   main_table.py
+  output_baseline.py
 ```
 
 ## Feature definitions
@@ -206,3 +208,35 @@ python scripts/main_table.py --out-dir <dir> \
 - The meta file also records each model's frozen config path and hash, the test features' source fields, the semantic entropy file's hash and meta, the splits file hash and the git commit.
 - `risk_coverage.pdf` plots selective risk against coverage for final confidence and the selected detector, one panel per model with its N. Each step is drawn up to the coverage its tie group reaches. `heldout_scores.parquet` keeps every method's risk per question.
 - Rerunning on the same files gives the same N, AUROC, gaps and AURC, and the same interval ends on the same NumPy version, since the seed and the draws are frozen.
+
+## Output baseline
+
+The main table compares the detector with one simple signal at a time. This check compares it with several at once, none of which needs the earlier layers.
+**It was designed after the held-out results were seen, so it is exploratory, and the paper must say so.** The frozen detectors and the main table are unchanged.
+
+```bash
+python scripts/output_baseline.py --outputs-root /path/to/ddk-outputs --out-dir results/output_baseline
+```
+
+It reads saved features only, so it needs no model and no GPU. Every detector is the same L2 logistic regression as the frozen one, fitted on the same fit answers, and the held-out questions are only scored.
+
+| Method | Columns |
+|---|---|
+| `output` | last-layer entropy, final confidence, answer log probability, number of answer tokens |
+| `output_no_length` | `output` without the number of tokens |
+| `confidence_and_length` | final confidence and the number of tokens |
+| `output_plus_entropy` | `output` and the residual entropy of every earlier layer |
+| `output_plus_scalars` | `output` and d, f and r |
+| `output_plus_all_layers` | `output` and every layer feature |
+| `earlier_entropy` | the residual entropy of every layer but the last |
+| `earlier_layers` | every layer feature of every layer but the last, and d, f and r |
+
+- `output_baseline.csv`: AUROC and the paired gaps to final confidence, to the frozen detector (`selected`) and to `output` on validation, TriviaQA test, Natural Questions and the semantic-entropy subset, for the strict and the lenient label. With `l2_rule` `fixed` the L2 is 1.0, as for the frozen detector. With `validation` each feature set takes the best of 1, 10, 100 and 1000 on validation, so its validation rows are optimistic.
+- `same_length.csv`: AUROC over pairs of answers with the same number of tokens, and the gap to final confidence. There the length cannot help any method. The `output` baseline is clearly ahead of final confidence there only for Qwen on TriviaQA, and clearly behind it for Qwen on Natural Questions (strict label).
+- `by_length.csv`: mean final confidence and the share right for each answer length.
+- `output_precision.csv`: the `output` baseline and the frozen detector on fp16, 8-bit and 4-bit Qwen.
+- `output_baseline_meta.json`: the fitted `output` detectors, the chosen L2 values, the model, tokenizer, dataset and lens of every run, and the hash of every file that was read.
+
+Two rows put the rest in context. The frozen detectors also read the last layer's entropy, so `earlier_layers` is the one that shows what the earlier layers know without it. Read `output_no_length` beside `output` too. Without the number of tokens the baseline is not ahead of the detector in any of the four held-out cases, and for Qwen on Natural Questions it is clearly behind.
+
+The script refuses features from another model, tokenizer, lens file or cache schema, a question without a record, and fit answers that do not give the frozen detector back when it is refitted. `paper_numbers.py` refuses the tables when their detector rows differ from the main table, the transfer table or the precision table, or when a gap does not fit its two AUROC values.
