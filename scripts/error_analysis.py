@@ -1,4 +1,7 @@
-"""CPU-only error quartiles and illustrative traces from saved Qwen FP16 results.
+"""CPU-only strict-failure quartiles and illustrative traces from saved Qwen FP16 results.
+
+A strict failure is an answer the strict rule marks wrong. A few are right in other words, so the
+tables do not call them errors.
 
 The example figure names tokens, so the run's tokenizer is read from the Hugging Face cache or hub.
 """
@@ -101,6 +104,14 @@ def keep_review_notes(rows, path):
     rows["review_status"] = old.review_status.to_numpy()
     rows["review_note"] = old.review_note.to_numpy()
     return rows
+
+
+def review_counts(rows):
+    """how many rows have each review status, so the meta cannot claim another one"""
+    counts = {}
+    for status in rows.review_status:
+        counts[status] = counts.get(status, 0) + 1
+    return counts
 
 
 def accepted_tokens(top_tokens, aliases, decode):
@@ -357,9 +368,9 @@ def main():
               args.outputs_root / "frozen" / "qwen25-1.5b" / "frozen_config.yaml"]
     meta.update({"model": "Qwen2.5-1.5B-Instruct", "precision": "fp16", "dataset": "TriviaQA",
                  "split": "test", "grading": "correct_strict", "example_variant": "first_content",
-                 "quartile_rule": "Sort wrong eligible records by final confidence then question ID; split into four near-equal rank bins; ties may cross boundaries",
-                 "review_selection": "10 lowest and 10 highest confidence errors, ties by question ID",
-                 "review_status": "pending human review", "n_review_candidates": len(reviewed),
+                 "quartile_rule": "Sort eligible strict failures by final confidence then question ID; split into four near-equal rank bins; ties may cross boundaries",
+                 "review_selection": "10 lowest and 10 highest confidence strict failures, ties by question ID",
+                 "review_status": review_counts(reviewed), "n_review_candidates": len(reviewed),
                  "example_rule": "Longest run of an accepted one-token answer later replaced by a wrong one-token answer, then distinct earliest and latest final convergence",
                  "n_example_candidates": len(candidates),
                  # the overturned example is drawn from the second count, out of the first

@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,7 +12,7 @@ import pytest
 from ddk.trajectory import scalar_features
 from scripts.error_analysis import (
     RUN, build_candidates, choose_examples, confidence_quartiles, dropped_answer_run, example_tables,
-    feature_records, keep_review_notes, longest_nonfinal_run, main, plot_examples, review_rows, text_sha256,
+    feature_records, keep_review_notes, longest_nonfinal_run, main, plot_examples, review_counts, review_rows, text_sha256,
 )
 from precision_fixtures import RUN_NAME, edit_json, write_outputs
 
@@ -206,6 +207,26 @@ def test_a_rerun_keeps_the_review_notes(tmp_path):
     assert again.review_note.eq("a note, with a comma").all() and again.review_status.eq("human_confirmed").all()
     with pytest.raises(ValueError, match="other rows"):
         keep_review_notes(rows.iloc[::-1], path)
+
+
+def test_the_meta_counts_every_review_status():
+    rows = pd.DataFrame({"review_status": ["pending", "human_confirmed", "pending"]})
+    assert review_counts(rows) == {"pending": 2, "human_confirmed": 1}
+    assert review_counts(rows.iloc[:0]) == {}
+
+
+def test_the_committed_review_says_who_did_it():
+    folder = Path(__file__).resolve().parents[1] / "results" / "error_analysis"
+    rows = pd.read_csv(folder / "reviewed_errors.csv", keep_default_na=False)
+    meta = json.loads((folder / "error_analysis_meta.json").read_text())
+    assert len(rows) == 20 and rows.question_id.is_unique and rows.correct_strict.eq(0).all()
+    assert meta["review_status"] == review_counts(rows) == {"ai_checked_twice_human_pending": 20}
+    assert rows.review_note.str.contains("not human adjudication").all()
+    # two of the 20 strict failures are right answers, and both are high confidence ones
+    right = rows[rows.review_note.str.startswith("Likely strict-grading artifact")]
+    assert right.question_id.tolist() == ["tc_954", "qg_3921"] and right.quartile.eq(4).all()
+    assert rows.review_note.str.startswith("Clear reference mismatch").sum() == 18
+    assert "strict failures" in meta["quartile_rule"] and "strict failures" in meta["review_selection"]
 
 
 @pytest.mark.parametrize("column", ["extracted_answer", "reference_aliases", "trace_observation"])
