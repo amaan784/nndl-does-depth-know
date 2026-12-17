@@ -29,11 +29,14 @@ import pandas as pd
 import yaml
 
 from ddk import grading, prompting
+from ddk.audit import LABELS, _norm_label
 
 # Macro prefix, run id prefix, config prefix.
 MODELS = {"Qwen": ("qwen25-1.5b", "qwen"), "Smol": ("smollm2-1.7b", "smollm2")}
 # main_table.csv names the models by these keys.
 MAIN_TABLE_MODEL = {"Qwen": "qwen", "Smol": "smollm2"}
+# audit_summary.json names them by these
+AUDIT_MODEL = {"Qwen": "qwen2.5-1.5b", "Smol": "smollm2-1.7b"}
 PAPER_SPLITS = ("fit", "val", "test")
 SPLIT_MACRO = {"fit": "Fit", "val": "Val", "test": "Test"}
 
@@ -489,53 +492,82 @@ def cohen_kappa(a: list[str], b: list[str]) -> float:
     return (observed - expected) / (1 - expected)
 
 
+def _audit_labels(table: pd.DataFrame, column: str, name: str) -> pd.Series:
+    """labels read the way audit.py summarize reads them, so a typo is refused and not compared"""
+    labels = table[column].map(_norm_label)
+    unknown = labels.index[~labels.isin(LABELS)].tolist()
+    if unknown:
+        raise ValueError(f"data/{name} has no valid {column} for {unknown[:5]}")
+    return labels
+
+
+def _share_numbers(prefix: str, share: dict) -> dict[str, str]:
+    return {
+        f"{prefix}ParaphraseShare": pct(share["rate"], 0),
+        f"{prefix}ParaphraseLow": pct(share["wilson95"][0], 0),
+        f"{prefix}ParaphraseHigh": pct(share["wilson95"][1], 0),
+    }
+
+
 def _audit_numbers(src: Sources) -> dict[str, str]:
     summary_path = src.path("data", "audit_summary.json")
+    shared = ["AuditParaphraseShare", "AuditParaphraseLow", "AuditParaphraseHigh", "AuditParaphrasePerModel"]
     names = ["AuditN", "AuditPerStratum", "AuditClearErrors", "AuditParaphrases", "AuditAmbiguous",
-             "AuditParaphraseShare", "AuditParaphraseLow", "AuditParaphraseHigh", "AuditParaphrasePerModel",
-             "AuditLenientParaphrases", "AuditLenientClearErrors", "AuditLenientAmbiguous"]
+             "AuditLenientParaphrases", "AuditLenientClearErrors", "AuditLenientAmbiguous", *shared]
+    for prefix in AUDIT_MODEL:
+        for part in ("ParaphraseShare", "ParaphraseLow", "ParaphraseHigh", "ParaphraseCount"):
+            names.append(f"{prefix}Audit{part}")
     out = {}
     if summary_path.exists():
         summary = json.loads(summary_path.read_text())
-        shares = {m: v["paraphrase_share"] for m, v in summary["per_model"].items()}
-        if len({(s["k"], s["n"]) for s in shares.values()}) != 1:
-            # the text states one share for both models, so it must hold for both
-            out.update({n: pending("audit shares differ by model, rewrite the audit sentence") for n in names})
+        if sum(summary["labels"].values()) != summary["n"]:
+            raise ValueError("audit_summary.json labels do not add up to its n")
+        sample = json.loads(src.path("data", "audit_sample.json").read_text())
+        credited = summary["lenient_credited_by_label"]
+        out.update({
+            "AuditN": count(summary["n"]),
+            "AuditPerStratum": count(sample["per_stratum"]),
+            "AuditClearErrors": count(summary["labels"]["clear_error"]),
+            "AuditParaphrases": count(summary["labels"]["paraphrase"]),
+            "AuditAmbiguous": count(summary["labels"]["ambiguous"]),
+            "AuditLenientParaphrases": count(credited["paraphrase"]),
+            "AuditLenientClearErrors": count(credited["clear_error"]),
+            "AuditLenientAmbiguous": count(credited["ambiguous"]),
+        })
+        counts = []
+        for prefix, model in AUDIT_MODEL.items():
+            share = summary["per_model"][model]["paraphrase_share"]
+            counts.append(f"{share['k']} of {share['n']}")
+            out.update(_share_numbers(f"{prefix}Audit", share))
+            out[f"{prefix}AuditParaphraseCount"] = counts[-1]
+        if len(set(counts)) == 1:
+            out.update(_share_numbers("Audit", share))
+            out["AuditParaphrasePerModel"] = counts[0]
         else:
-            share = next(iter(shares.values()))
-            if sum(summary["labels"].values()) != summary["n"]:
-                raise ValueError("audit_summary.json labels do not add up to its n")
-            sample = json.loads(src.path("data", "audit_sample.json").read_text())
-            credited = summary["lenient_credited_by_label"]
-            out.update({
-                "AuditN": count(summary["n"]),
-                "AuditPerStratum": count(sample["per_stratum"]),
-                "AuditClearErrors": count(summary["labels"]["clear_error"]),
-                "AuditParaphrases": count(summary["labels"]["paraphrase"]),
-                "AuditAmbiguous": count(summary["labels"]["ambiguous"]),
-                "AuditParaphraseShare": pct(share["rate"], 0),
-                "AuditParaphraseLow": pct(share["wilson95"][0], 0),
-                "AuditParaphraseHigh": pct(share["wilson95"][1], 0),
-                "AuditParaphrasePerModel": f"{share['k']} of {share['n']}",
-                "AuditLenientParaphrases": count(credited["paraphrase"]),
-                "AuditLenientClearErrors": count(credited["clear_error"]),
-                "AuditLenientAmbiguous": count(credited["ambiguous"]),
-            })
+            # a sentence with one share for both models would be wrong, the per-model macros still hold
+            for name in shared:
+                out[name] = pending("audit shares differ by model, use the per-model macros")
     else:
-        out.update({n: pending("audit summary") for n in names})
+        for name in names:
+            out[name] = pending("audit summary")
 
     first, second = src.path("data", "audit.csv"), src.path("data", "audit_second_pass.csv")
     if first.exists() and second.exists() and summary_path.exists():
-        a = pd.read_csv(first, keep_default_na=False).set_index("audit_id")["label"]
-        b = pd.read_csv(second, keep_default_na=False).set_index("audit_id")["label"]
+        audit = pd.read_csv(first, keep_default_na=False).set_index("audit_id")
+        a = _audit_labels(audit, "label", first.name)
+        # a later check may change a label, but the two passes are compared as they were made
+        first_pass = a
+        if "first_pass_label" in audit:
+            first_pass = _audit_labels(audit, "first_pass_label", first.name)
+        b = _audit_labels(pd.read_csv(second, keep_default_na=False).set_index("audit_id"), "label", second.name)
         if sorted(a.index) != sorted(b.index):
             raise ValueError("the two audit passes label different rows")
         b = b.reindex(a.index)
         summary = json.loads(summary_path.read_text())
         if a.value_counts().to_dict() != {k: v for k, v in summary["labels"].items() if v}:
             raise ValueError("data/audit.csv labels do not match audit_summary.json, run scripts/audit.py summarize")
-        out["AuditPassAgree"] = count(int((a == b).sum()))
-        out["AuditPassKappa"] = dec(cohen_kappa(a.tolist(), b.tolist()), 2)
+        out["AuditPassAgree"] = count(int((first_pass == b).sum()))
+        out["AuditPassKappa"] = dec(cohen_kappa(first_pass.tolist(), b.tolist()), 2)
     else:
         out["AuditPassAgree"] = pending("second audit pass")
         out["AuditPassKappa"] = pending("second audit pass")
