@@ -13,6 +13,8 @@ include = ["ddk*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# tests import scripts/ as a package, so the repo root must be importable however pytest is started
+pythonpath = ["."]
 # Fast suite by default. Run slow or GPU tests explicitly: pytest -m slow, pytest -m gpu
 addopts = "-m 'not slow and not gpu'"
 markers = [

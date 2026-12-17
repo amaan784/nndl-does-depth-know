@@ -81,7 +81,8 @@ def root(tmp_path):
 def test_missing_results_are_pending_and_define_the_same_macros(root):
     empty = paper_numbers(root)
     assert empty["NumTest"] == "3{,}000" and empty["QwenRevision"] == "989aa79"
-    for name in ("QwenSelAUROC", "SmolAccTest", "QwenLayers", "MatchedN", "AuditN", "AuditPassKappa"):
+    for name in ("QwenSelAUROC", "SmolAccTest", "QwenLayers", "MatchedN", "AuditN", "AuditPassKappa", "NumNQ",
+                 "BlindAgreeFirst"):
         assert empty[name].startswith(r"\pending{"), name
     shutil.rmtree(root / "results")
     shutil.copytree(ROOT / "results", root / "results")
@@ -417,6 +418,12 @@ def test_check_command(tmp_path, capsys):
 # --- values pinned to the committed results ------------------------------------------
 
 PINNED = {
+    # Natural Questions transfer: the selected row's gain over confidence, its interval, count and accuracy
+    "NumNQ": "3{,}606", "QwenNQAcc": r"10.5\%", "SmolNQAcc": r"10.0\%",
+    "QwenNQSelGap": "+0.041", "QwenNQSelGapLow": "+0.022", "QwenNQSelGapHigh": "+0.060",
+    "SmolNQSelGap": "+0.026", "SmolNQSelGapLow": "+0.008", "SmolNQSelGapHigh": "+0.045",
+    # the blind check against each pass, and the labels it settled differently
+    "BlindN": "22", "BlindAgreeFirst": "19", "BlindAgreeSecond": "20", "BlindOutvoted": "1", "AuditRelabeled": "2",
     # main table, held-out: each value is a different row or column, so a wrong pick shows
     "QwenConfAUROC": "0.804", "QwenSelAUROC": "0.835", "QwenTrajAUROC": "0.797", "QwenTriLensAUROC": "0.830",
     "QwenSelGap": "+0.031", "QwenSelGapLow": "+0.019", "QwenSelGapHigh": "+0.043",
@@ -701,3 +708,167 @@ def test_collect_writes_nothing_when_one_run_does_not_match(tmp_path):
     with pytest.raises(ValueError, match="smollm2-1.7b_fp16_test: question ids"):
         collect(outputs, results, ROOT / "data/splits.csv", ROOT / "configs")
     assert not results.exists()
+
+
+# --- the blind audit check ----------------------------------------------------------------
+
+def _blind_files(root: Path, blind: dict[str, str], first_pass: list[str] | None = None) -> None:
+    """the 10-row audit of _audit_files, the first pass optionally different, and a blind check of some rows"""
+    labels = ["clear_error"] * 6 + ["paraphrase"] * 3 + ["ambiguous"]
+    _audit_files(root, labels)
+    if first_pass is not None:
+        _edit_csv(root / "data/audit.csv", lambda f: f.__setitem__("first_pass_label", first_pass))
+    _edit_csv(root / "data/audit.csv", lambda f: f.__setitem__("model", ["qwen2.5-1.5b"] * 10))
+    pd.DataFrame({"audit_id": list(blind), "model": "qwen2.5-1.5b", "label": list(blind.values()),
+                  "reason": "r"}).to_csv(root / "data/audit_blind_check.csv", index=False)
+
+
+def test_blind_check_against_each_pass(root):
+    # final labels: a000-a005 clear_error, a006-a008 paraphrase, a009 ambiguous.
+    # The first pass called a006 ambiguous and a009 clear_error, so two labels were settled differently.
+    first_pass = ["clear_error"] * 6 + ["ambiguous", "paraphrase", "paraphrase", "clear_error"]
+    _blind_files(root, {"a000": "clear_error", "a006": "paraphrase", "a009": " Ambiguous"}, first_pass)
+    # the second pass says paraphrase for a000 and gives the final labels elsewhere
+    second = {"a000": "paraphrase", "a006": "paraphrase", "a009": "ambiguous"}
+    _edit_csv(root / "data/audit_second_pass.csv",
+              lambda f: f.__setitem__("label", [second.get(i, l) for i, l in zip(f["audit_id"], f["label"])]))
+    n = paper_numbers(root)
+    assert n["BlindN"] == "3"
+    assert n["BlindAgreeFirst"] == "1"  # a000 only
+    assert n["BlindAgreeSecond"] == "2"  # a006 and a009, labels read case and space insensitively
+    assert n["AuditRelabeled"] == "2"
+    assert n["BlindOutvoted"] == "0"  # every blind label is the final one
+
+
+def test_a_blind_label_the_passes_outvoted_is_counted(root):
+    _blind_files(root, {"a001": "paraphrase", "a002": "clear_error"})
+    n = paper_numbers(root)
+    assert n["BlindOutvoted"] == "1" and n["BlindAgreeFirst"] == "1" and n["AuditRelabeled"] == "0"
+
+
+def test_blind_check_waits_for_its_file(root):
+    _audit_files(root, ["clear_error"] * 6 + ["paraphrase"] * 3 + ["ambiguous"])
+    n = paper_numbers(root)
+    assert n["BlindN"].startswith(r"\pending{") and n["AuditRelabeled"].startswith(r"\pending{")
+
+
+@pytest.mark.parametrize("blind, message", [
+    ({"a099": "paraphrase"}, "not in the audit"),
+    ({"a001": "paraphrse"}, "no valid label"),
+    ({"a001": ""}, "no valid label"),
+])
+def test_bad_blind_check_is_refused(root, blind, message):
+    _blind_files(root, blind)
+    with pytest.raises(ValueError, match=message):
+        paper_numbers(root)
+
+
+def test_blind_check_with_a_repeated_row_is_refused(root):
+    _blind_files(root, {"a001": "clear_error", "a002": "clear_error"})
+    _edit_csv(root / "data/audit_blind_check.csv", lambda f: f.__setitem__("audit_id", ["a001", "a001"]))
+    with pytest.raises(ValueError, match="twice"):
+        paper_numbers(root)
+
+
+def test_blind_check_naming_another_model_is_refused(root):
+    _blind_files(root, {"a001": "clear_error"})
+    _edit_csv(root / "data/audit_blind_check.csv", lambda f: f.__setitem__("model", ["smollm2-1.7b"]))
+    with pytest.raises(ValueError, match="another model"):
+        paper_numbers(root)
+
+
+def test_empty_blind_check_is_refused(root):
+    _blind_files(root, {"a001": "clear_error"})
+    (root / "data/audit_blind_check.csv").write_text("audit_id,model,label,reason\n")
+    with pytest.raises(ValueError, match="no rows"):
+        paper_numbers(root)
+
+
+# --- the Natural Questions transfer -------------------------------------------------------------
+
+TRANSFER_CSV = "results/transfer/transfer.csv"
+
+
+def _transfer_row(f: pd.DataFrame, model: str, method: str, label: str = "correct_strict"):
+    return (f["model"] == model) & (f["method"] == method) & (f["label"] == label)
+
+
+def test_transfer_numbers_wait_for_the_table(full_root):
+    (full_root / TRANSFER_CSV).unlink()
+    n = paper_numbers(full_root)
+    assert n["NumNQ"].startswith(r"\pending{") and n["SmolNQSelGapHigh"].startswith(r"\pending{")
+
+
+def test_transfer_reads_strict_rows_only(full_root):
+    # a lenient row with other values must not change the numbers
+    _edit_csv(full_root / TRANSFER_CSV,
+              lambda f: f.loc.__setitem__((_transfer_row(f, "qwen", "selected", "correct_lenient"), "nq_gain"), 0.5))
+    assert paper_numbers(full_root)["QwenNQSelGap"] == "+0.041"
+
+
+@pytest.mark.parametrize("edit, message", [
+    (lambda f: f.loc.__setitem__((_transfer_row(f, "qwen", "selected"), "nq_gain_low"), 0.05), "outside its interval"),
+    (lambda f: f.loc.__setitem__((_transfer_row(f, "smollm2", "selected"), "nq_gain_high"), None), "empty values"),
+    (lambda f: f.loc.__setitem__((_transfer_row(f, "qwen", "logprob"), "nq_accuracy"), 0.2), "count or accuracy"),
+    (lambda f: f.loc.__setitem__((f["model"] == "smollm2", "nq_n"), 3605), "count differs from its meta"),
+    (lambda f: f.loc.__setitem__((_transfer_row(f, "qwen", "selected"), "trivia_auroc"), 0.9), "differs from the main table"),
+    (lambda f: f.loc.__setitem__((_transfer_row(f, "smollm2", "selected"), "trivia_gain"), 0.03), "gain differs"),
+    (lambda f: f.loc.__setitem__((_transfer_row(f, "qwen", "selected"), "method"), "other"), "found 0"),
+    # inside its interval, so only the AUROCs of the same table show it is wrong
+    (lambda f: f.loc.__setitem__((_transfer_row(f, "qwen", "selected"), "nq_gain"), 0.055), "not its AUROC minus"),
+    (lambda f: f.loc.__setitem__((_transfer_row(f, "qwen", "selected"), "trivia_auroc"), None), "differs from the main table"),
+    (lambda f: f.loc.__setitem__((_transfer_row(f, "smollm2", "confidence"), "trivia_low"), 0.7), "differs from the main table"),
+    (lambda f: f.loc.__setitem__((_transfer_row(f, "qwen", "selected"), "trivia_gain_high"), None), "gain differs"),
+])
+def test_bad_transfer_table_is_refused(full_root, edit, message):
+    _edit_csv(full_root / TRANSFER_CSV, edit)
+    with pytest.raises(ValueError, match=message):
+        paper_numbers(full_root)
+
+
+def test_transfer_table_without_its_meta_is_refused(full_root):
+    (full_root / "results/transfer/transfer_meta.json").unlink()
+    with pytest.raises(ValueError, match="no transfer_meta.json"):
+        paper_numbers(full_root)
+
+
+def test_transfer_meta_with_missing_questions_is_refused(full_root):
+    _edit_json(full_root / "results/transfer/transfer_meta.json",
+               lambda d: d["counts"]["nq"]["qwen"].__setitem__("missing", 4))
+    with pytest.raises(ValueError, match="count differs from its meta"):
+        paper_numbers(full_root)
+
+
+def test_models_scored_on_different_natural_questions_counts_are_refused(full_root):
+    # without the output baseline, whose own check would see the count first
+    shutil.rmtree(full_root / "results/output_baseline")
+    _edit_csv(full_root / TRANSFER_CSV, lambda f: f.loc.__setitem__((f["model"] == "smollm2", "nq_n"), 3605))
+    _edit_json(full_root / "results/transfer/transfer_meta.json",
+               lambda d: d["counts"]["nq"]["smollm2"].__setitem__("evaluated", 3605))
+    with pytest.raises(ValueError, match="different Natural Questions counts"):
+        paper_numbers(full_root)
+
+
+def test_blind_rows_missing_from_the_second_pass_are_refused(root):
+    _blind_files(root, {"a001": "clear_error"})
+    # without the summary, whose own check would see the passes differ first
+    (root / "data/audit_summary.json").unlink()
+    _edit_csv(root / "data/audit_second_pass.csv", lambda f: f.drop(f.index[f["audit_id"] == "a001"], inplace=True))
+    with pytest.raises(ValueError, match="second audit pass lacks rows"):
+        paper_numbers(root)
+
+
+def test_blind_check_needs_the_first_pass_column(root):
+    _blind_files(root, {"a001": "clear_error"})
+    (root / "data/audit_summary.json").unlink()
+    _edit_csv(root / "data/audit.csv", lambda f: f.drop(columns="first_pass_label", inplace=True))
+    with pytest.raises(ValueError, match="which the blind check is compared with"):
+        paper_numbers(root)
+
+
+@pytest.mark.parametrize("name", ["audit_blind_check.csv", "audit.csv"])
+def test_blind_check_needs_a_model_on_both_sides(root, name):
+    _blind_files(root, {"a001": "clear_error"})
+    _edit_csv(root / "data" / name, lambda f: f.drop(columns="model", inplace=True))
+    with pytest.raises(ValueError, match="no model column"):
+        paper_numbers(root)

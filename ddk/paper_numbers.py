@@ -48,6 +48,8 @@ PRECISION_FULL = "precision/precision_full.csv"
 PRECISION_MATCHED = "precision/precision_matched.csv"
 PRECISION_META = "precision/precision_meta.json"
 TRANSFER = "transfer/transfer.csv"
+TRANSFER_META = "transfer/transfer_meta.json"
+BLIND_CHECK = "audit_blind_check.csv"
 OUTPUT_BASELINE = "output_baseline/output_baseline.csv"
 OUTPUT_PRECISION = "output_baseline/output_precision.csv"
 OUTPUT_SAME_LENGTH = "output_baseline/same_length.csv"
@@ -744,6 +746,127 @@ def _audit_numbers(src: Sources) -> dict[str, str]:
     return out
 
 
+def _blind_numbers(src: Sources) -> dict[str, str]:
+    """A person's labels for some audit rows, made without seeing the passes' labels, against both passes."""
+    names = ["BlindN", "BlindAgreeFirst", "BlindAgreeSecond", "BlindOutvoted", "AuditRelabeled"]
+    path = src.path("data", BLIND_CHECK)
+    first, second = src.path("data", "audit.csv"), src.path("data", "audit_second_pass.csv")
+    if not (path.exists() and first.exists() and second.exists()):
+        return {n: pending("blind audit check") for n in names}
+    audit = pd.read_csv(first, keep_default_na=False).set_index("audit_id")
+    if "first_pass_label" not in audit:
+        raise ValueError("data/audit.csv has no first_pass_label column, which the blind check is compared with")
+    table = pd.read_csv(path, keep_default_na=False)
+    if table.empty:
+        raise ValueError(f"data/{BLIND_CHECK} has no rows")
+    if table["audit_id"].duplicated().any():
+        raise ValueError(f"data/{BLIND_CHECK} labels a row twice")
+    table = table.set_index("audit_id")
+    unknown = sorted(set(table.index) - set(audit.index))
+    if unknown:
+        raise ValueError(f"data/{BLIND_CHECK} has rows that are not in the audit: {unknown[:5]}")
+    for name, frame in ((BLIND_CHECK, table), ("audit.csv", audit)):
+        if "model" not in frame:
+            raise ValueError(f"data/{name} has no model column, so the blind rows cannot be matched to the audit")
+    if (table["model"] != audit.loc[table.index, "model"]).any():
+        raise ValueError(f"data/{BLIND_CHECK} gives another model than data/audit.csv for some rows")
+    blind = _audit_labels(table, "label", BLIND_CHECK)
+    first_pass = _audit_labels(audit, "first_pass_label", first.name)
+    final = _audit_labels(audit, "label", first.name)
+    second_pass = _audit_labels(pd.read_csv(second, keep_default_na=False).set_index("audit_id"), "label", second.name)
+    if not set(table.index) <= set(second_pass.index):
+        raise ValueError(f"the second audit pass lacks rows of data/{BLIND_CHECK}")
+    return {
+        "BlindN": count(len(blind)),
+        "BlindAgreeFirst": count(int((blind == first_pass.loc[blind.index]).sum())),
+        "BlindAgreeSecond": count(int((blind == second_pass.loc[blind.index]).sum())),
+        # rows where the person's label lost to the two passes, so not every disagreement changed a label
+        "BlindOutvoted": count(int((blind != final.loc[blind.index]).sum())),
+        # labels the check settled differently from the first pass
+        "AuditRelabeled": count(int((final != first_pass).sum())),
+    }
+
+
+def _transfer_numbers(src: Sources) -> dict[str, str]:
+    """The frozen detectors on Natural Questions: how many questions, how many right, and the gain over confidence."""
+    path = src.results / TRANSFER
+    parts = ("Acc", "SelGap", "SelGapLow", "SelGapHigh")
+    names = ["NumNQ", *(f"{p}NQ{part}" for p in MODELS for part in parts)]
+    if not path.exists():
+        return {n: pending("transfer table") for n in names}
+    strict = pd.read_csv(path)
+    strict = strict[strict["label"] == "correct_strict"]
+    out, sizes = {}, set()
+    for prefix, model in MAIN_TABLE_MODEL.items():
+        rows = strict[strict["model"] == model]
+        selected = rows[rows["method"] == "selected"]
+        if len(selected) != 1:
+            raise ValueError(f"{path}: expected one strict {model} selected row, found {len(selected)}")
+        # every method of a model is scored on the same answers
+        if rows["nq_n"].nunique() != 1 or rows["nq_accuracy"].nunique() != 1:
+            raise ValueError(f"{path}: the {model} rows disagree on the Natural Questions count or accuracy")
+        r = selected.iloc[0]
+        columns = ["nq_n", "nq_accuracy", "nq_gain", "nq_gain_low", "nq_gain_high"]
+        if r[columns].isna().any():
+            raise ValueError(f"{path}: the {model} selected row has empty values in {columns}")
+        if not r["nq_gain_low"] <= r["nq_gain"] <= r["nq_gain_high"]:
+            raise ValueError(f"{path}: the {model} gain lies outside its interval")
+        sizes.add(int(r["nq_n"]))
+        out[f"{prefix}NQAcc"] = pct(r["nq_accuracy"])
+        out[f"{prefix}NQSelGap"] = signed(r["nq_gain"])
+        out[f"{prefix}NQSelGapLow"] = signed(r["nq_gain_low"])
+        out[f"{prefix}NQSelGapHigh"] = signed(r["nq_gain_high"])
+    # the text states one question count for both models
+    if len(sizes) != 1:
+        raise ValueError(f"{path}: the two models were scored on different Natural Questions counts {sorted(sizes)}")
+    out["NumNQ"] = count(sizes.pop())
+    return out
+
+
+def transfer_problems(src: Sources) -> list[str]:
+    """the transfer table repeats the TriviaQA rows of the main table, and its meta counts its questions"""
+    path = src.results / TRANSFER
+    if not path.exists():
+        return []
+    problems = []
+    table = pd.read_csv(path)
+    table = table[table["label"] == "correct_strict"]
+    if (src.results / MAIN_TABLE).exists():
+        main = pd.read_csv(src.results / MAIN_TABLE)
+        main = main[main["evaluated_on"] == "held-out"].set_index(["model", "method"])
+        # a missing value is a difference too, so test for closeness rather than for a gap
+        def same(a, b) -> bool:
+            return bool(abs(a - b) <= 1e-9)
+
+        pairs = (("trivia_auroc", "auroc"), ("trivia_low", "auroc_low"), ("trivia_high", "auroc_high"))
+        gains = (("trivia_gain", "gap_to_reference"), ("trivia_gain_low", "gap_low"), ("trivia_gain_high", "gap_high"))
+        for r in table.itertuples():
+            if (r.model, r.method) not in main.index:
+                continue
+            m = main.loc[(r.model, r.method)]
+            if r.trivia_n != m["n"] or not all(same(getattr(r, a), m[b]) for a, b in pairs):
+                problems.append(f"the transfer table's TriviaQA {r.model} {r.method} row differs from the main table")
+            if r.method == "selected" and not all(same(getattr(r, a), m[b]) for a, b in gains):
+                problems.append(f"the transfer table's TriviaQA {r.model} gain differs from the main table")
+    for model, rows in table.groupby("model"):
+        rows = rows.set_index("method")
+        if {"selected", "confidence"} <= set(rows.index):
+            gain = rows.loc["selected", "nq_auroc"] - rows.loc["confidence", "nq_auroc"]
+            # the paper cites this gain, so it must be the two AUROCs of the same table
+            if not bool(abs(rows.loc["selected", "nq_gain"] - gain) <= 1e-9):
+                problems.append(f"the transfer table's {model} Natural Questions gain is not its AUROC minus confidence's")
+    meta_path = src.results / TRANSFER_META
+    if not meta_path.exists():
+        problems.append("the transfer table has no transfer_meta.json, so its source is unknown")
+        return problems
+    counts = json.loads(meta_path.read_text())["counts"]["nq"]
+    for model, rows in table.groupby("model"):
+        c = counts.get(model, {})
+        if c.get("missing") or c.get("excluded") or set(rows["nq_n"]) != {c.get("evaluated")}:
+            problems.append(f"the transfer table's {model} Natural Questions count differs from its meta: {c}")
+    return problems
+
+
 def table_problems(table: pd.DataFrame, table_meta: dict) -> list[str]:
     """the main table and its meta are written together, so every value must agree"""
     problems = []
@@ -865,6 +988,7 @@ def check_sources(src: Sources) -> None:
             if abs(selected["auroc"].iloc[0] - full.loc["fp16", "auroc"]) > 1e-9:
                 problems.append("the precision table's fp16 AUROC differs from the main table's")
     problems.extend(output_baseline_problems(src))
+    problems.extend(transfer_problems(src))
     if problems:
         raise ValueError("inconsistent sources: " + "; ".join(problems))
 
@@ -876,7 +1000,7 @@ def paper_numbers(root: Path) -> dict[str, str]:
     numbers: dict[str, str] = {}
     for part in (_split_numbers(src), _config_numbers(src), _grader_numbers(), _lens_numbers(src),
                  _run_numbers(src), _main_table_numbers(src), _precision_numbers(src), _output_baseline_numbers(src),
-                 _audit_numbers(src)):
+                 _transfer_numbers(src), _audit_numbers(src), _blind_numbers(src)):
         clash = set(part) & set(numbers)
         if clash:
             raise ValueError(f"macro defined twice: {sorted(clash)}")

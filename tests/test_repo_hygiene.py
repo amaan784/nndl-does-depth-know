@@ -264,3 +264,13 @@ def test_an_old_windows_checkout_is_caught(scratch_repo):
     (scratch_repo / "data/splits.csv").write_bytes(b"question_id,split\r\n")
     (scratch_repo / "notes.csv").write_bytes(b"not a data file\r\n")
     assert csvs_with_crlf(scratch_repo) == ["data/splits.csv"]
+
+
+def test_pytest_puts_the_repo_root_on_the_import_path():
+    """Tests import scripts/ as a package. Plain `pytest` does not add the working folder to sys.path,
+    only `python -m pytest` does, so the config must, or those test modules fail to load."""
+    tomllib = pytest.importorskip("tomllib")  # Python 3.11 and later, the project allows 3.10
+
+    config = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["pytest"]["ini_options"]
+    assert "." in config.get("pythonpath", [])
+    import scripts.paper_numbers  # noqa: F401  importable as a package from the root
