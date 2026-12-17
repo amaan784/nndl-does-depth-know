@@ -1,0 +1,532 @@
+"""The paper's numbers come from saved files, and a missing or inconsistent file is never papered over."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import shutil
+from pathlib import Path
+
+import pandas as pd
+import pytest
+import yaml
+
+from ddk import paper_numbers as paper
+from ddk.paper_numbers import cohen_kappa, collect, count, dec, latex_text, paper_numbers, pct, render, signed, summarize_run
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load_script():
+    spec = importlib.util.spec_from_file_location("paper_numbers_script", ROOT / "scripts" / "paper_numbers.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# --- formatting --------------------------------------------------------------
+
+def test_formatting():
+    assert count(3000) == "3{,}000" and count(3000.0) == "3{,}000" and count(500) == "500"
+    assert pct(0.325) == r"32.5\%" and pct(0.1, 0) == r"10\%"
+    assert dec(0.80446) == "0.804"
+    assert signed(0.0307) == "+0.031" and signed(-0.007) == r"\ensuremath{-}0.007"
+    # half up from the shortest decimal form, not round-half-even on the binary value
+    assert dec(0.8125) == "0.813" and pct(0.125, 0) == r"13\%" and pct(0.0355) == r"3.6\%"
+    # a value that rounds to zero has no sign, and there is no negative zero
+    assert signed(-0.0004) == "0.000" and signed(-0.0) == "0.000" and signed(0.0004) == "0.000"
+    assert dec(-0.0004) == "0.000"
+    assert latex_text("scalars+entropy_resid {x} 50% & #1") == r"scalars+entropy\_resid \{x\} 50\% \& \#1"
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), None])
+def test_formatting_refuses_non_finite(bad):
+    with pytest.raises(ValueError):
+        dec(bad)
+    with pytest.raises(ValueError):
+        signed(bad)
+
+
+def test_count_refuses_fractions():
+    with pytest.raises(ValueError):
+        count(2.5)
+
+
+def test_cohen_kappa():
+    assert cohen_kappa(list("aabb"), list("aabb")) == 1.0
+    # observed 0.75, chance 0.5 * 0.25 + 0.5 * 0.75 = 0.5, so kappa = 0.5
+    assert cohen_kappa(list("xxyy"), list("xyyy")) == pytest.approx(0.5)
+    with pytest.raises(ValueError, match="undefined"):
+        cohen_kappa(list("aaa"), list("aaa"))  # one label only: chance agreement is 1, kappa is 0/0
+    with pytest.raises(ValueError):
+        cohen_kappa(["a"], ["a", "b"])
+    with pytest.raises(ValueError):
+        cohen_kappa([], [])
+
+
+# --- a minimal repo root -----------------------------------------------------
+
+@pytest.fixture
+def root(tmp_path):
+    """data/ and configs/ from the repo, results/ empty."""
+    (tmp_path / "data").mkdir()
+    for name in ("splits.csv", "splits_meta.json"):
+        shutil.copy(ROOT / "data" / name, tmp_path / "data" / name)
+    shutil.copytree(ROOT / "configs", tmp_path / "configs")
+    (tmp_path / "results").mkdir()
+    return tmp_path
+
+
+def test_missing_results_are_pending_and_define_the_same_macros(root):
+    empty = paper_numbers(root)
+    assert empty["NumTest"] == "3{,}000" and empty["QwenRevision"] == "989aa79"
+    for name in ("QwenSelAUROC", "SmolAccTest", "QwenLayers", "MatchedN", "AuditN", "AuditPassKappa"):
+        assert empty[name].startswith(r"\pending{"), name
+    shutil.rmtree(root / "results")
+    shutil.copytree(ROOT / "results", root / "results")
+    full = paper_numbers(root)
+    # a section that compiles before the results exist still compiles after
+    assert set(full) == set(empty)
+    assert full["QwenSelAUROC"] == "0.835" and full["SmolAccTest"] == r"29.6\%"
+
+
+def test_split_counts_must_match_the_meta(root):
+    meta = json.loads((root / "data/splits_meta.json").read_text())
+    meta["sizes"]["test"] = 2999
+    (root / "data/splits_meta.json").write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="test"):
+        paper_numbers(root)
+
+
+def test_failed_lens_is_refused(root):
+    dst = root / "results/lens/qwen25-1.5b"
+    dst.mkdir(parents=True)
+    meta = json.loads((ROOT / "results/lens/qwen25-1.5b/lens_meta.json").read_text())
+    meta["passed"] = False
+    (dst / "lens_meta.json").write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="did not pass"):
+        paper_numbers(root)
+
+
+def _copy_lens_metas(root: Path, **smol_changes) -> None:
+    for model in ("qwen25-1.5b", "smollm2-1.7b"):
+        dst = root / "results/lens" / model
+        dst.mkdir(parents=True)
+        meta = json.loads((ROOT / "results/lens" / model / "lens_meta.json").read_text())
+        if model == "smollm2-1.7b":
+            meta.update(smol_changes)
+        (dst / "lens_meta.json").write_text(json.dumps(meta))
+
+
+def test_lens_training_size_is_one_number_for_both_models(root):
+    _copy_lens_metas(root)
+    assert paper_numbers(root)["LensTrainN"] == "4{,}500"
+
+
+def test_lenses_trained_on_different_sizes_are_refused(root):
+    _copy_lens_metas(root, n_train=4000)
+    with pytest.raises(ValueError, match="LensTrainN"):
+        paper_numbers(root)
+
+
+def test_one_missing_lens_leaves_the_shared_size_pending(root):
+    _copy_lens_metas(root)
+    shutil.rmtree(root / "results/lens/smollm2-1.7b")
+    numbers = paper_numbers(root)
+    assert numbers["QwenLayers"] == "28" and numbers["LensTrainN"].startswith(r"\pending{")
+
+
+def test_runs_from_different_commits_are_refused(root):
+    (root / "results/fp16_runs").mkdir()
+    runs = pd.read_csv(ROOT / "results/fp16_runs/run_summary.csv")
+    runs.loc[0, "git_commit"] = "0" * 40
+    runs.to_csv(root / "results/fp16_runs/run_summary.csv", index=False)
+    with pytest.raises(ValueError, match="git_commit"):
+        paper_numbers(root)
+
+
+def test_missing_run_in_summary_is_refused(root):
+    (root / "results/fp16_runs").mkdir()
+    runs = pd.read_csv(ROOT / "results/fp16_runs/run_summary.csv")
+    runs.iloc[1:].to_csv(root / "results/fp16_runs/run_summary.csv", index=False)
+    with pytest.raises(ValueError, match="lacks runs"):
+        paper_numbers(root)
+
+
+# --- the audit ---------------------------------------------------------------
+
+def _audit_files(root: Path, second_labels: list[str], qwen_k: int = 5) -> None:
+    labels = ["clear_error"] * 6 + ["paraphrase"] * 3 + ["ambiguous"]
+    ids = [f"a{i:03d}" for i in range(10)]
+    pd.DataFrame({"audit_id": ids, "label": labels}).to_csv(root / "data/audit.csv", index=False)
+    pd.DataFrame({"audit_id": ids[::-1], "label": second_labels[::-1]}).to_csv(
+        root / "data/audit_second_pass.csv", index=False)
+    share = {"k": 5, "n": 50, "rate": 0.1, "wilson95": [0.0435, 0.2136]}
+    summary = {
+        "n": 10,
+        "labels": {"clear_error": 6, "paraphrase": 3, "ambiguous": 1},
+        "per_model": {"qwen2.5-1.5b": {"paraphrase_share": {**share, "k": qwen_k}},
+                      "smollm2-1.7b": {"paraphrase_share": share}},
+        "lenient_credited_by_label": {"clear_error": 1, "paraphrase": 3, "ambiguous": 0},
+    }
+    (root / "data/audit_summary.json").write_text(json.dumps(summary))
+    (root / "data/audit_sample.json").write_text(json.dumps({"per_stratum": 25}))
+
+
+def test_audit_numbers(root):
+    labels = ["clear_error"] * 6 + ["paraphrase"] * 3 + ["ambiguous"]
+    second = list(labels)
+    second[9] = "clear_error"  # one disagreement
+    _audit_files(root, second)
+    n = paper_numbers(root)
+    assert n["AuditN"] == "10"
+    assert n["AuditClearErrors"] == "6" and n["AuditParaphrases"] == "3" and n["AuditAmbiguous"] == "1"
+    assert n["AuditParaphraseShare"] == r"10\%" and n["AuditParaphraseLow"] == r"4\%" and n["AuditParaphraseHigh"] == r"21\%"
+    assert n["AuditParaphrasePerModel"] == "5 of 50" and n["AuditPerStratum"] == "25"
+    assert n["AuditPassAgree"] == "9"
+    assert n["AuditPassKappa"] == dec(cohen_kappa(labels, second), 2)
+
+
+def test_audit_share_that_differs_by_model_is_not_reported_as_one(root):
+    labels = ["clear_error"] * 6 + ["paraphrase"] * 3 + ["ambiguous"]
+    _audit_files(root, labels, qwen_k=6)
+    n = paper_numbers(root)
+    assert n["AuditParaphraseShare"].startswith(r"\pending{audit shares differ")
+
+
+def test_audit_passes_over_different_rows_are_refused(root):
+    labels = ["clear_error"] * 6 + ["paraphrase"] * 3 + ["ambiguous"]
+    _audit_files(root, labels)
+    second = pd.read_csv(root / "data/audit_second_pass.csv")
+    second.iloc[1:].to_csv(root / "data/audit_second_pass.csv", index=False)
+    with pytest.raises(ValueError, match="different rows"):
+        paper_numbers(root)
+
+
+# --- collect -----------------------------------------------------------------
+
+def _fake_run(outputs: Path, run_id: str, ids: list[str], splits_csv: Path, **manifest_overrides) -> Path:
+    run = outputs / "outputs" / run_id
+    run.mkdir(parents=True)
+    model = "Qwen/Qwen2.5-1.5B-Instruct"
+    rev = "989aa7980e4cf806f80c7fef2b1adb7bc71aa306"
+    split = run_id.rsplit("_", 1)[1]
+    manifest = {
+        "run_id": run_id, "model_name": model, "model_revision": rev, "tokenizer_revision": rev,
+        "dataset_revision": "0f7faf3", "precision": "fp16", "split": split, "seed": 0, "batch_size": 8,
+        "num_layers": 28, "n_questions": len(ids), "lens": "logit", "git_commit": "8c374ff",
+        "decoding": {"max_new_tokens": 32, "do_sample": False}, "mixed_environment": False,
+        "splits_file_sha256": hashlib.sha256(splits_csv.read_bytes()).hexdigest(),
+        "sessions": [{"accelerator": "NVIDIA L4", "device": "cuda"}],
+        "versions": {"torch": "2.9.1", "transformers": "5.26.0"},
+        "grader_version": "v2", "prompt_version": "v1",
+    }
+    manifest.update(manifest_overrides)
+    (run / "manifest.json").write_text(json.dumps(manifest))
+    (run / "alignment_check.json").write_text(json.dumps(
+        {"lens_vs_model_max_abs_logit_diff": 0.0156, "max_gen_logprob_diff": 0.05}))
+    # answers: 3 tokens after a 2-token "Answer:" prefix with a leading article, 1 token, and an empty answer
+    answers = pd.DataFrame({
+        "question_id": ids,
+        "answer_token_start": [2, 0, 0][: len(ids)],
+        "answer_token_end": [5, 1, 0][: len(ids)],
+        "first_content_token_idx": pd.array([3, 0, None][: len(ids)], dtype="Int64"),
+        "correct_strict": [1, 0, 0][: len(ids)],
+        "correct_lenient": [1, 1, 0][: len(ids)],
+        "trace_status": ["ok", "ok", "empty_answer"][: len(ids)],
+    })
+    answers.to_parquet(run / "answers.parquet", index=False)
+    return run
+
+
+@pytest.fixture
+def tiny(tmp_path):
+    splits = tmp_path / "splits.csv"
+    pd.DataFrame({"question_id": ["q1", "q2", "q3", "q4"], "split": ["fit", "fit", "fit", "val"],
+                  "source_split": "validation", "pilot": 0}).to_csv(splits, index=False)
+    configs = tmp_path / "configs"
+    configs.mkdir()
+    config = yaml.safe_load((ROOT / "configs/qwen_fp16_fit.yaml").read_text())
+    (configs / "qwen_fp16_fit.yaml").write_text(yaml.safe_dump(config))
+    return tmp_path, splits, configs
+
+
+def test_summarize_run(tiny):
+    tmp, splits, configs = tiny
+    run = _fake_run(tmp, "qwen25-1.5b_fp16_fit", ["q1", "q2", "q3"], splits)
+    row = summarize_run(run, splits, configs)
+    assert row["n_answers"] == 3 and row["n_correct_strict"] == 1 and row["n_correct_lenient"] == 2
+    assert row["n_empty"] == 1 and row["n_trace_ok"] == 2
+    assert row["mean_answer_tokens"] == 2.0  # empty answers are left out
+    assert row["share_single_token"] == 0.5
+    # "The Beatles" starts at its second answer token. The empty answer has no content token and is left out.
+    assert row["share_first_content_later"] == 0.5 and row["n_with_content_token"] == 2
+    assert row["accelerator"] == "NVIDIA L4" and row["grader_version"] == "v2"
+
+
+@pytest.mark.parametrize("ids, overrides, message", [
+    (["q2", "q1", "q3"], {}, "question ids"),
+    (["q1", "q2", "q3"], {"model_revision": "f" * 40}, "model_revision"),
+    (["q1", "q2", "q3"], {"lens": "tuned"}, "lens"),
+    (["q1", "q2", "q3"], {"decoding": {"max_new_tokens": 32, "do_sample": True}}, "sampled"),
+    (["q1", "q2", "q3"], {"splits_file_sha256": "0" * 64}, "splits_file_sha256"),
+    (["q1", "q2", "q3"], {"grader_version": "v1"}, "grader_version"),
+    (["q1", "q2", "q3"], {"prompt_version": "v0"}, "prompt_version"),
+    (["q1", "q2", "q3"], {"n_questions": 4}, "n_questions"),
+    (["q1", "q2", "q3"], {"precision": "int4"}, "precision"),
+    (["q1", "q2", "q3"], {"seed": 1}, "seed"),
+    (["q1", "q2", "q3"], {"batch_size": 16}, "batch_size"),
+    (["q1", "q2", "q3"], {"decoding": {"max_new_tokens": 64, "do_sample": False}}, "max_new_tokens"),
+    (["q1", "q2", "q3"], {"versions": {"torch": "2.9.1"}}, "transformers"),
+    (["q1", "q2", "q3"], {"sessions": []}, "accelerator"),
+])
+def test_summarize_run_refuses_a_run_that_does_not_match(tiny, ids, overrides, message):
+    tmp, splits, configs = tiny
+    run = _fake_run(tmp, "qwen25-1.5b_fp16_fit", ids, splits, **overrides)
+    with pytest.raises(ValueError, match=message):
+        summarize_run(run, splits, configs)
+
+
+def test_collect_writes_nothing_when_a_source_is_missing(tmp_path):
+    outputs, results = tmp_path / "outputs_root", tmp_path / "results"
+    (outputs / "main_table").mkdir(parents=True)
+    (outputs / "main_table/main_table.csv").write_text("model\n")
+    with pytest.raises(FileNotFoundError, match="main_table_meta.json"):
+        collect(outputs, results, ROOT / "data/splits.csv", ROOT / "configs")
+    assert not results.exists()
+
+
+# --- the committed file and the command ----------------------------------------
+
+def test_repo_results_give_every_number_but_the_audit():
+    """With results/ in git only the audit may wait, since its summary is still on amaan/audit."""
+    numbers = paper_numbers(ROOT)
+    waiting = sorted(n for n, v in numbers.items() if v.startswith("\\pending{"))
+    assert all(n.startswith("Audit") for n in waiting), waiting
+    if all((ROOT / "data" / f).exists() for f in ("audit_summary.json", "audit_second_pass.csv")):
+        assert waiting == []
+
+
+def test_render_is_sorted_and_defines_each_macro_once():
+    text = render({"B": "2", "A": "1"})
+    assert text.endswith("\\newcommand{\\A}{1}\n\\newcommand{\\B}{2}\n")
+    assert text.startswith("% Generated")
+
+
+def test_bad_macro_name_is_refused(root, monkeypatch):
+    monkeypatch.setattr(paper, "_grader_numbers", lambda: {"Bad2": "x"})
+    with pytest.raises(ValueError, match="Bad2"):
+        paper_numbers(root)
+
+
+def test_check_command(tmp_path, capsys):
+    script = _load_script()
+    stale = tmp_path / "draft" / "numbers.tex"
+    assert script.main(["write", "--check", "--out", str(stale)]) == 1  # missing counts as out of date
+    stale.parent.mkdir()
+    stale.write_text("% old\n")
+    assert script.main(["write", "--check", "--out", str(stale)]) == 1
+    assert "out of date" in capsys.readouterr().err
+    assert script.main(["write", "--out", str(stale)]) == 0
+    assert script.main(["write", "--check", "--out", str(stale)]) == 0
+
+
+# --- values pinned to the committed results ------------------------------------------
+
+PINNED = {
+    # main table, held-out: each value is a different row or column, so a wrong pick shows
+    "QwenConfAUROC": "0.804", "QwenSelAUROC": "0.835", "QwenTrajAUROC": "0.797", "QwenTriLensAUROC": "0.830",
+    "QwenSelGap": "+0.031", "QwenSelGapLow": "+0.019", "QwenSelGapHigh": "+0.043",
+    "QwenTrajGap": r"\ensuremath{-}0.007", "QwenTrajGapLow": r"\ensuremath{-}0.016", "QwenTrajGapHigh": "+0.002",
+    "SmolConfAUROC": "0.792", "SmolSelAUROC": "0.813",
+    "SmolSelGap": "+0.022", "SmolSelGapLow": "+0.008", "SmolSelGapHigh": "+0.035",
+    "SmolTrajGap": "+0.004", "SmolTrajGapLow": r"\ensuremath{-}0.005", "SmolTrajGapHigh": "+0.012",
+    "QwenDAUROC": "0.603", "SmolDAUROC": "0.608",
+    "QwenTestWrong": "2{,}025", "SmolTestWrong": "2{,}112",
+    "QwenSelFeatures": r"entropy\_resid", "SmolSelFeatures": r"scalars+entropy\_resid",
+    # semantic-entropy subset
+    "SubsetN": "500", "SubsetConfAUROC": "0.813", "SubsetSelAUROC": "0.838", "SubsetSEAUROC": "0.854",
+    "SubsetSelGapLow": r"\ensuremath{-}0.003", "SubsetSEGapLow": "+0.008",
+    # precision: int4 minus fp16 on the identical-answer subset
+    "MatchedN": "1{,}378", "MatchedAUROCBase": "0.784", "MatchedAUROCFourBit": "0.751",
+    "MatchedFourBitGap": r"\ensuremath{-}0.034", "QwenAccFourBit": r"27.8\%",
+    # lenses: means over layers 1 to L-1, the last (identity) layer left out
+    "QwenLayers": "28", "SmolLayers": "24", "LensTrainN": "4{,}500", "LensHoldoutN": "500",
+    "QwenKLLogitMean": "9.0", "QwenKLTunedMean": "2.0", "SmolKLLogitMean": "22.7", "SmolKLTunedMean": "2.1",
+    # runs
+    "QwenAccTest": r"32.5\%", "SmolAccTest": r"29.6\%", "QwenAccFit": r"30.5\%", "SmolAccVal": r"29.4\%",
+    "MaxLensLogitDiff": "0.031", "MaxGenLogprobDiff": "0.076", "CodeCommit": "8c374ff", "Accelerator": "NVIDIA L4",
+    "FirstContentLaterLow": r"4\%", "FirstContentLaterHigh": r"7\%",
+    # data and configs
+    "NumTest": "3{,}000", "PoolValidation": "9{,}958", "QwenRevision": "989aa79", "SmolRevision": "31b70e2",
+}
+
+
+def test_values_pinned_to_the_committed_results():
+    numbers = paper_numbers(ROOT)
+    wrong = {k: (numbers[k], v) for k, v in PINNED.items() if numbers[k] != v}
+    assert not wrong, f"(got, expected): {wrong}"
+
+
+# --- sources that disagree are refused -------------------------------------------------
+
+@pytest.fixture
+def full_root(root):
+    """root with the committed results/ copied in."""
+    shutil.rmtree(root / "results")
+    shutil.copytree(ROOT / "results", root / "results")
+    return root
+
+
+def _edit_csv(path: Path, edit) -> None:
+    frame = pd.read_csv(path)
+    edit(frame)
+    frame.to_csv(path, index=False)
+
+
+def _edit_json(path: Path, edit) -> None:
+    data = json.loads(path.read_text())
+    edit(data)
+    path.write_text(json.dumps(data))
+
+
+def test_committed_sources_agree(full_root):
+    paper.check_sources(paper.Sources(full_root))
+
+
+SUMMARY = "results/fp16_runs/run_summary.csv"
+
+
+@pytest.mark.parametrize("change, message", [
+    (lambda r: _edit_csv(r / SUMMARY, lambda f: f.loc.__setitem__((0, "model_revision"), "f" * 40)), "ran revision"),
+    (lambda r: _edit_csv(r / SUMMARY, lambda f: f.loc.__setitem__((1, "dataset_revision"), "0" * 40)), "dataset revision"),
+    (lambda r: _edit_csv(r / SUMMARY, lambda f: f.loc.__setitem__((2, "grader_version"), "v1")), "grader_version"),
+    (lambda r: _edit_json(r / "results/lens/qwen25-1.5b/lens_meta.json",
+                          lambda d: d.__setitem__("model_revision", "f" * 40)), "lens was trained on revision"),
+    (lambda r: _edit_json(r / "results/lens/smollm2-1.7b/lens_meta.json",
+                          lambda d: d.__setitem__("splits_file_sha256", "0" * 64)), "another data/splits.csv"),
+    (lambda r: _edit_json(r / "results/lens/smollm2-1.7b/lens_meta.json",
+                          lambda d: d.__setitem__("num_layers", 30)), "layers"),
+    (lambda r: _edit_csv(r / "results/main_table/main_table.csv",
+                         lambda f: f.loc.__setitem__((0, "n"), 2999)), "held-out rows evaluate"),
+    (lambda r: _edit_csv(r / "results/main_table/main_table.csv",
+                         lambda f: f.loc.__setitem__((f["model"] == "smollm2", "n_wrong"), 2000)), "wrong count"),
+    (lambda r: _edit_json(r / "results/main_table/main_table_meta.json",
+                          lambda d: d["counts"]["qwen"].__setitem__("missing", 3)), "does not cover"),
+    (lambda r: _edit_json(r / "results/main_table/main_table_meta.json",
+                          lambda d: d.__setitem__("git_commit", "0" * 40)), "main table was made at"),
+    (lambda r: _edit_json(r / "results/main_table/main_table_meta.json",
+                          lambda d: d["runs"]["smollm2"].__setitem__("model_revision", "f" * 40)), "detector is for revision"),
+    (lambda r: _edit_csv(r / "results/precision/precision_full.csv",
+                         lambda f: f.loc.__setitem__((0, "n_correct"), 976)), "precision table"),
+])
+def test_disagreeing_sources_are_refused(full_root, change, message):
+    change(full_root)
+    with pytest.raises(ValueError, match=message):
+        paper_numbers(full_root)
+
+
+def test_config_revision_change_after_collect_is_refused(full_root):
+    path = full_root / "configs/smollm2_fp16_test.yaml"
+    config = yaml.safe_load(path.read_text())
+    config["model"]["revision"] = "f" * 40
+    path.write_text(yaml.safe_dump(config))
+    with pytest.raises(ValueError, match="different revisions"):
+        paper_numbers(full_root)
+
+
+def test_empty_value_in_run_summary_is_refused(full_root):
+    _edit_csv(full_root / SUMMARY, lambda f: f.__setitem__("torch", f["torch"].where(f.index != 3)))
+    with pytest.raises(ValueError, match="empty values in \\['torch'\\]"):
+        paper_numbers(full_root)
+
+
+def test_subset_rows_on_different_questions_are_refused(full_root):
+    def edit(f):
+        f.loc[(f["evaluated_on"] == "semantic-entropy subset") & (f["method"] == "semantic_entropy"), "n"] = 499
+    _edit_csv(full_root / "results/main_table/main_table.csv", edit)
+    with pytest.raises(ValueError, match="same questions"):
+        paper_numbers(full_root)
+
+
+def test_selected_row_without_a_feature_set_is_refused(full_root):
+    def edit(f):
+        f.loc[(f["model"] == "qwen") & (f["method"] == "selected"), "selected_feature_set"] = None
+    _edit_csv(full_root / "results/main_table/main_table.csv", edit)
+    with pytest.raises(ValueError, match="no variant or feature set"):
+        paper_numbers(full_root)
+
+
+def test_audit_labels_that_do_not_add_up_are_refused(root):
+    labels = ["clear_error"] * 6 + ["paraphrase"] * 3 + ["ambiguous"]
+    _audit_files(root, labels)
+    _edit_json(root / "data/audit_summary.json", lambda d: d.__setitem__("n", 11))
+    with pytest.raises(ValueError, match="add up"):
+        paper_numbers(root)
+
+
+def test_audit_csv_that_differs_from_its_summary_is_refused(root):
+    labels = ["clear_error"] * 6 + ["paraphrase"] * 3 + ["ambiguous"]
+    _audit_files(root, labels)
+    _edit_csv(root / "data/audit.csv", lambda f: f.loc.__setitem__((0, "label"), "paraphrase"))
+    with pytest.raises(ValueError, match="do not match audit_summary.json"):
+        paper_numbers(root)
+
+
+# --- collect, end to end ----------------------------------------------------------------
+
+def _fake_outputs(tmp: Path) -> Path:
+    """A ddk-outputs folder with the six paper runs at full size, plus the main table and lens metas."""
+    outputs = tmp / "ddk-outputs"
+    splits_csv = ROOT / "data/splits.csv"
+    splits = pd.read_csv(splits_csv, dtype={"question_id": str})
+    for run_id in paper.paper_run_ids():
+        config = yaml.safe_load(paper._config_for(run_id, ROOT / "configs").read_text())
+        ids = splits.loc[splits["split"] == config["data"]["split"], "question_id"].tolist()
+        model = config["model"]
+        run = _fake_run(outputs, run_id, ids[:3], splits_csv, model_name=model["name"],
+                        model_revision=model["revision"], tokenizer_revision=model["revision"], n_questions=len(ids))
+        n = len(ids)
+        pd.DataFrame({
+            "question_id": ids,
+            "answer_token_start": [0] * n,
+            "answer_token_end": [2] * n,
+            "first_content_token_idx": pd.array([0] * n, dtype="Int64"),
+            "correct_strict": [int(i % 3 == 0) for i in range(n)],
+            "correct_lenient": [int(i % 3 == 0) for i in range(n)],
+            "trace_status": ["ok"] * n,
+        }).to_parquet(run / "answers.parquet", index=False)
+    for rel in ("main_table/main_table.csv", "main_table/main_table_meta.json",
+                "lens/qwen25-1.5b/lens_meta.json", "lens/smollm2-1.7b/lens_meta.json"):
+        (outputs / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / "results" / rel, outputs / rel)
+    return outputs
+
+
+def test_collect_copies_and_summarizes_every_paper_run(tmp_path):
+    outputs, results = _fake_outputs(tmp_path), tmp_path / "results"
+    written = collect(outputs, results, ROOT / "data/splits.csv", ROOT / "configs")
+    assert {p.relative_to(results).as_posix() for p in written} == {
+        "main_table/main_table.csv", "main_table/main_table_meta.json",
+        "lens/qwen25-1.5b/lens_meta.json", "lens/smollm2-1.7b/lens_meta.json",
+        "fp16_runs/run_summary.csv", *(f"fp16_runs/{r}/manifest.json" for r in paper.paper_run_ids())}
+    for rel in ("main_table/main_table.csv", "fp16_runs/smollm2-1.7b_fp16_val/manifest.json"):
+        source = outputs / (rel if rel.startswith("main") else "outputs/" + rel.split("/", 1)[1])
+        assert (results / rel).read_bytes() == source.read_bytes()
+    summary = pd.read_csv(results / "fp16_runs/run_summary.csv")
+    assert summary["run_id"].tolist() == paper.paper_run_ids()
+    assert summary["n_answers"].tolist() == [1000, 1000, 3000] * 2
+    assert summary["n_correct_strict"].tolist() == [334, 334, 1000] * 2
+    assert summary["model_revision"].str[:7].tolist() == ["989aa79"] * 3 + ["31b70e2"] * 3
+    assert not summary.isna().any().any()
+
+
+def test_collect_writes_nothing_when_one_run_does_not_match(tmp_path):
+    outputs, results = _fake_outputs(tmp_path), tmp_path / "results"
+    answers = outputs / "outputs/smollm2-1.7b_fp16_test/answers.parquet"
+    frame = pd.read_parquet(answers)
+    frame.iloc[::-1].to_parquet(answers, index=False)  # same questions, wrong order
+    with pytest.raises(ValueError, match="smollm2-1.7b_fp16_test: question ids"):
+        collect(outputs, results, ROOT / "data/splits.csv", ROOT / "configs")
+    assert not results.exists()

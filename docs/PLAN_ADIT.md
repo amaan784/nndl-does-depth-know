@@ -79,6 +79,22 @@ Values: `lens, gen_token_id, final_top_token_id, top_token_id, p_top, p_final_to
 
 **`manifest.json`** also records `generation_settings` (every decoding knob, set explicitly) and `hub_generation_config_replaced`. Hub defaults are replaced at load time because Qwen2.5 ships `repetition_penalty 1.1`, `top_k 20`, `top_p 0.8` and `temperature 0.7`, which would otherwise leak into greedy decoding.
 
+### Paper numbers
+
+The paper is drafted outside git (`paper/` is ignored) and submitted separately. The numbers it cites come from files in git, so each one can be rebuilt from the repo.
+
+```bash
+# copy what the paper cites from a ddk-outputs folder (Drive handover or Modal volume) into results/
+python scripts/paper_numbers.py collect --outputs /path/to/ddk-outputs
+# one LaTeX macro per number, written to paper/numbers.tex for the local draft
+python scripts/paper_numbers.py write
+```
+
+- `collect` copies `main_table/main_table.csv` and its meta, both `lens_meta.json` files and the six fp16 greedy run manifests into `results/`. It checks each fp16 run against `data/splits.csv`, its config and the code (model and tokenizer revision, precision, split, seed, batch size, max new tokens, question order and count, splits hash, greedy, logit lens, grader and prompt version) and refuses a manifest that does not record its GPU, library versions, commit, dataset revision or layer count. It summarizes each run in `results/fp16_runs/run_summary.csv`: answers, strict and lenient correct, empty answers, answer-token counts, and the alignment gaps. If any source is missing or any run fails a check, it writes nothing.
+- `write` reads `data/`, `configs/`, the grader constants and `results/`. A number whose source is missing becomes `\pending{...}`, which prints in red. The audit numbers wait for `data/audit_summary.json` and `data/audit_second_pass.csv` from `amaan/audit`.
+- `write` checks the sources against each other every time, since `configs/`, `data/` and `results/` can change after `collect`. It refuses: split counts that disagree with `splits_meta.json`, run, lens or detector revisions that differ from the configs, a dataset revision that differs from `splits_meta.json`, a grader or prompt version the code no longer has, a lens that did not pass or was trained on another `splits.csv`, layer counts that differ, a main table that does not cover all test questions or whose wrong counts differ from the test runs, a precision fp16 row that differs from the Qwen run, runs from different commits or GPUs, a missing run, empty values, two lenses trained on different sizes, audit labels that do not add up or do not match `audit.csv`, and audit shares that differ by model.
+- The answer-token, single-token and first-content ranges span all six runs (fit, val and test for both models).
+
 ## Tuned lens
 
 - One lens per model, following Belrose et al. (2023). Layer l < L uses `unembed(final_norm(h + W_l h + b_l))`. Layer L uses the model's own head, so a tuned-lens cache still reproduces the model output exactly.
