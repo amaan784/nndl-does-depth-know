@@ -351,6 +351,9 @@ PINNED = {
     # precision: int4 minus fp16 on the identical-answer subset
     "MatchedN": "1{,}378", "MatchedAUROCBase": "0.784", "MatchedAUROCFourBit": "0.751",
     "MatchedFourBitGap": r"\ensuremath{-}0.034", "QwenAccFourBit": r"27.8\%",
+    # the same comparison on every test question, where the drop does not appear
+    "FullAUROCEightBit": "0.835", "FullAUROCFourBit": "0.835", "FullFourBitGap": r"\ensuremath{-}0.001",
+    "FullFourBitGapLow": r"\ensuremath{-}0.015", "FullFourBitGapHigh": "+0.012",
     # lenses: means over layers 1 to L-1, the last (identity) layer left out
     "QwenLayers": "28", "SmolLayers": "24", "LensTrainN": "4{,}500", "LensHoldoutN": "500",
     "QwenKLLogitMean": "9.0", "QwenKLTunedMean": "2.0", "SmolKLLogitMean": "22.7", "SmolKLTunedMean": "2.1",
@@ -420,6 +423,8 @@ SUMMARY = "results/fp16_runs/run_summary.csv"
                           lambda d: d["runs"]["smollm2"].__setitem__("model_revision", "f" * 40)), "detector is for revision"),
     (lambda r: _edit_csv(r / "results/precision/precision_full.csv",
                          lambda f: f.loc.__setitem__((0, "n_correct"), 976)), "precision table"),
+    (lambda r: _edit_csv(r / "results/precision/precision_full.csv",
+                         lambda f: f.loc.__setitem__((0, "auroc"), 0.8353)), "fp16 AUROC differs from the main table"),
 ])
 def test_disagreeing_sources_are_refused(full_root, change, message):
     change(full_root)

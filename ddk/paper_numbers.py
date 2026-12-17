@@ -458,7 +458,8 @@ def _main_table_numbers(src: Sources) -> dict[str, str]:
 def _precision_numbers(src: Sources) -> dict[str, str]:
     full_path, matched_path = src.results / PRECISION_FULL, src.results / PRECISION_MATCHED
     names = ["QwenAccEightBit", "QwenAccFourBit", "MatchedN", "MatchedShare", "MatchedAUROCBase", "MatchedAUROCFourBit",
-             "MatchedFourBitGap", "MatchedFourBitGapLow", "MatchedFourBitGapHigh"]
+             "MatchedFourBitGap", "MatchedFourBitGapLow", "MatchedFourBitGapHigh",
+             "FullAUROCEightBit", "FullAUROCFourBit", "FullFourBitGap", "FullFourBitGapLow", "FullFourBitGapHigh"]
     if not (full_path.exists() and matched_path.exists()):
         return {n: pending("precision results") for n in names}
     full = pd.read_csv(full_path).set_index("precision")
@@ -473,6 +474,12 @@ def _precision_numbers(src: Sources) -> dict[str, str]:
         "MatchedFourBitGap": signed(matched.loc["int4", "auroc_delta"]),
         "MatchedFourBitGapLow": signed(matched.loc["int4", "delta_ci_low"]),
         "MatchedFourBitGapHigh": signed(matched.loc["int4", "delta_ci_high"]),
+        # every test question, to print beside the matched subset
+        "FullAUROCEightBit": dec(full.loc["int8", "auroc"]),
+        "FullAUROCFourBit": dec(full.loc["int4", "auroc"]),
+        "FullFourBitGap": signed(full.loc["int4", "auroc_delta"]),
+        "FullFourBitGapLow": signed(full.loc["int4", "delta_ci_low"]),
+        "FullFourBitGapHigh": signed(full.loc["int4", "delta_ci_high"]),
     }
 
 
@@ -612,6 +619,13 @@ def check_sources(src: Sources) -> None:
         r = runs.loc["qwen25-1.5b_fp16_test"]
         if (full.loc["fp16", "n"], full.loc["fp16", "n_correct"]) != (r["n_answers"], r["n_correct_strict"]):
             problems.append("the precision table's fp16 row differs from the Qwen fp16 test run")
+        if (src.results / MAIN_TABLE).exists():
+            table = pd.read_csv(src.results / MAIN_TABLE)
+            selected = table[(table["model"] == MAIN_TABLE_MODEL["Qwen"]) & (table["evaluated_on"] == "held-out")
+                             & (table["method"] == "selected")]
+            # the same detector on the same run, so a gap means one of the two tables is stale
+            if abs(selected["auroc"].iloc[0] - full.loc["fp16", "auroc"]) > 1e-9:
+                problems.append("the precision table's fp16 AUROC differs from the main table's")
     if problems:
         raise ValueError("inconsistent sources: " + "; ".join(problems))
 

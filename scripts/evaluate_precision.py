@@ -16,7 +16,10 @@ import numpy as np
 import pandas as pd
 
 from ddk.bootstrap import paired_bootstrap
-from ddk.precision_eval import PRECISIONS, compare_precisions
+from ddk.precision_eval import (
+    PRECISIONS, check_run, check_same_setup, check_saved_risks, compare_precisions, full_set_aurocs,
+)
+from ddk.scorer import load_frozen
 
 
 def evaluate_precision(answers, scores, expected_ids, *, seed=0, replicates=1000):
@@ -59,6 +62,8 @@ def evaluate_precision(answers, scores, expected_ids, *, seed=0, replicates=1000
         for p in PRECISIONS
     ]
     full["same_answer_as_fp16_fraction"] = full.same_answer_as_fp16_n / full.n
+    # the matched set leaves out most questions, so the same detector is also scored on all of them
+    full = full.merge(full_set_aurocs(scores, seed=seed, replicates=replicates), on="precision", validate="one_to_one")
 
     labels = reference.loc[ids, "correct_strict"].to_numpy(dtype=int)
     risks = {p: scores[p].set_index("question_id").loc[ids, "risk"].to_numpy(dtype=float)
@@ -77,11 +82,32 @@ def evaluate_precision(answers, scores, expected_ids, *, seed=0, replicates=1000
 
     variant, feature_set = next(iter(signatures))
     meta.update({"variant": variant, "feature_set": feature_set,
+                 "full_set_auroc": "every test question, each precision against its own strict labels",
                  "positive_class": "incorrect", "label": "correct_strict",
                  "bootstrap": {"seed": boot.seed, "replicates": boot.replicates,
                                "used": boot.used, "skipped_single_class": boot.skipped_single_class,
                                "confidence": boot.confidence, "reference": "fp16"}})
     return full, matched, meta
+
+
+def check_inputs(root: Path, scores: dict) -> list:
+    """refuse runs, features or scores that do not belong together, and name the files that were read"""
+    frozen_path = root / "frozen" / "qwen25-1.5b" / "frozen_config.yaml"
+    frozen = load_frozen(frozen_path)
+    read = [frozen_path]
+    manifests = {}
+    for precision in PRECISIONS:
+        run = f"qwen25-1.5b_{precision}_test_tuned"
+        manifest_path = root / "outputs" / run / "manifest.json"
+        meta_path = root / "features" / run / "features_meta.json"
+        features_path = root / "features" / run / "features.parquet"
+        manifests[precision] = json.loads(manifest_path.read_text())
+        features_meta = json.loads(meta_path.read_text())
+        check_run(manifests[precision], features_meta, run, precision)
+        check_saved_risks(frozen, pd.read_parquet(features_path), features_meta, scores[precision])
+        read.extend([manifest_path, meta_path, features_path])
+    check_same_setup(manifests)
+    return read
 
 
 def sha256(path: Path) -> str:
@@ -104,13 +130,12 @@ def main():
         run = f"qwen25-1.5b_{p}_test_tuned"
         answer_path = args.outputs_root / "outputs" / run / "answers.parquet"
         score_path = args.outputs_root / "features" / run / "heldout_scores.parquet"
-        manifest_path = answer_path.with_name("manifest.json")
         answers[p] = pd.read_parquet(answer_path)
         scores[p] = pd.read_parquet(score_path)
-        for path in (answer_path, score_path, manifest_path):
-            fingerprints[str(path.relative_to(args.outputs_root))] = sha256(path)
-    frozen_path = args.outputs_root / "frozen" / "qwen25-1.5b" / "frozen_config.yaml"
-    fingerprints[str(frozen_path.relative_to(args.outputs_root))] = sha256(frozen_path)
+        for path in (answer_path, score_path):
+            fingerprints[path.relative_to(args.outputs_root).as_posix()] = sha256(path)
+    for path in check_inputs(args.outputs_root, scores):
+        fingerprints[path.relative_to(args.outputs_root).as_posix()] = sha256(path)
     full, matched, meta = evaluate_precision(answers, scores, expected_ids)
     meta.update({"source_file_sha256": fingerprints,
                  "splits_sha256": sha256(args.splits),
