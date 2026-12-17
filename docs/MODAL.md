@@ -4,7 +4,7 @@
 
 - Adit's runs: tuned lenses, pilot, fit and val, the sampling and quantized modes, the handoff check and the audit sample.
 - Amaan's analysis: pilot gate, features, freeze, held-out runs, semantic entropy and the main table.
-- The precision runs and scores Rahul starts from.
+- Rahul's precision runs and scores, and the transfer to Natural Questions.
 
 The stages and their commands live in `ddk/stages.py`. Each step is the same `python scripts/...` command the plans give, run from the repo root.
 
@@ -76,6 +76,10 @@ python -m ddk.stages pilot,pilot-gate     # or all
 | `semantic` | yes | semantic entropy on the subset | Amaan |
 | `main-table` | no | the held-out main table | Amaan |
 | `precision-scores` | no | the frozen Qwen detector's scores on the fp16, 8-bit and 4-bit test runs | Rahul |
+| `transfer` | yes | Natural Questions runs for both models and lenses, one lane per run | Rahul |
+| `transfer-check` | yes | `check_handoff.py` on the four Natural Questions runs | Rahul |
+| `transfer-features` | no | Natural Questions features for both lenses | Rahul |
+| `transfer-table` | no | the Natural Questions table and its comparison with the main table | Rahul |
 
 Run them in groups, each after the last has passed:
 
@@ -84,6 +88,7 @@ modal run --detach modal_app.py --stage check,smoke,lens,gpu-check,pilot,pilot-g
 modal run --detach modal_app.py --stage dev,modes,handoff,audit,features
 modal run --detach modal_app.py --stage freeze,heldout,test-features,semantic,main-table
 modal run --detach modal_app.py --stage precision,precision-scores
+modal run --detach modal_app.py --stage transfer,transfer-check,transfer-features,transfer-table
 ```
 
 - Read the pilot report before the second group. A weak pilot result is still a valid result.
@@ -126,6 +131,16 @@ modal volume get ddk-outputs audit/audit_sample.json data/audit_sample.json
 
 Copy what the paper needs to Drive, so large outputs stay out of git. Label the audit file, then run `python scripts/audit.py summarize` locally and commit `data/audit.csv`, `data/audit_sample.json` and `data/audit_summary.json`. `summarize` needs `audit_sample.json` next to the CSV.
 
-## Not covered
+## Transfer to Natural Questions
 
-Rahul's transfer to Natural Questions Open, the matched-answer precision tables and the error analysis have no code yet. The `precision` and `precision-scores` stages make the runs and scores they start from.
+The detectors frozen on TriviaQA score Natural Questions Open with no refitting, no new selection and the same tuned lenses.
+
+- **Questions.** `data/nq_open.csv` lists 3,606 of the 3,610 validation questions at a pinned revision. `scripts/make_nq_questions.py` builds it. The rule was fixed before any model ran: leave out questions whose accepted answers are all empty after normalization (2), and questions that are also in `data/splits.csv` (2, one val and one lens prompt). `data/nq_open_meta.json` names all four. The dataset has no IDs, so `nq_0012` is row 12.
+- **Runs.** `configs/*_fp16_nq.yaml` differ from the test configs only in the questions and the run ID. Manifests record the dataset and its revision, and `check_handoff.py` checks these runs against `data/nq_open.csv`.
+- **Tables.** `main_table.py --splits data/nq_open.csv` writes the same table as for TriviaQA, into `transfer/nq_open`. `transfer.py` then writes `transfer/transfer.csv`: AUROC on both sets, the change, and each method's gain over confidence, with 95% intervals.
+- **Checks.** `transfer.py` refuses two tables that do not share the frozen file, model revision, lens checkpoint and precision.
+- **Grading.** Natural Questions lists fewer accepted answers per question than TriviaQA, so more right answers are likely to fail the strict rule. The table repeats every row with the lenient label as a check. The failure audit covers TriviaQA only.
+
+## Run by hand
+
+The matched-answer precision tables and the error analysis have no stage. Run `scripts/evaluate_precision.py` and `scripts/error_analysis.py` on a downloaded copy of the outputs.

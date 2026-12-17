@@ -10,7 +10,7 @@ import pytest
 
 from ddk import stages
 from ddk.config import load_config
-from ddk.data import splits
+from ddk.data import nq_open, splits
 from ddk.semantic_entropy import NLI_MODEL
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -131,7 +131,10 @@ def test_image_installs_the_pinned_requirements_and_bakes_the_weights_last(modal
     cuda_pins = (ROOT / "requirements-cuda.txt").read_text()
     assert modal_app.BITSANDBYTES in cuda_pins
     assert "torch>=2.6" in (ROOT / "requirements.txt").read_text() and modal_app.TORCH == "torch==2.9.1"
-    assert modal_app.image.calls[-2][0] == "run_function" and modal_app.image.calls[-2][1] == (modal_app.prefetch,)
+    # the transfer data comes after the weights, so adding it did not change the weights layer
+    downloads = image_calls(modal_app, "run_function")
+    assert downloads == modal_app.image.calls[-3:-1]
+    assert downloads[0][1] == (modal_app.prefetch,) and downloads[1][1] == (modal_app.prefetch_transfer,)
     # after the download, workers never call the hub
     assert modal_app.image.calls[-1] == ("env", ({"HF_HUB_OFFLINE": "1", "USE_HUB_KERNELS": "0"},), {})
     assert image_calls(modal_app, "env")[0][1][0]["HF_HOME"] == "/hf"
@@ -145,6 +148,8 @@ def test_baked_models_and_data_are_the_ones_the_configs_and_scripts_load(modal_a
     assert configured == set(modal_app.MODELS)
     assert (modal_app.DATASET, modal_app.SUBSET) == (splits.DATASET, splits.SUBSET)
     assert modal_app.DATASET_REVISION == splits.DATASET_REVISION
+    assert (modal_app.NQ_DATASET, modal_app.NQ_SUBSET) == (nq_open.DATASET, nq_open.SUBSET)
+    assert modal_app.NQ_REVISION == nq_open.DATASET_REVISION
     assert modal_app.NLI_MODEL == NLI_MODEL
 
 
