@@ -26,6 +26,7 @@ from ddk.selection import load_features
 from ddk.transfer import interval
 
 REFERENCE = "output"
+DETECTOR = "selected"
 STATUS = "exploratory, designed after the held-out results were seen"
 # fixed is the detector's own l2, validation lets every feature set pick its own
 L2_RULES = ("fixed", "validation")
@@ -33,6 +34,7 @@ L2_GRID = (1.0, 10.0, 100.0, 1000.0)
 # one lens, tokenizer and cache layout, or the features do not mean the same thing
 SOURCE_FIELDS = ("model_name", "model_revision", "tokenizer_revision", "lens", "lens_sha256", "cache_schema_version")
 KEPT_METHODS = ("confidence", "logprob", "selected")
+FEATURE_FILES = ("features.parquet", "features_meta.json")
 REFIT_TOLERANCE = 1e-6
 SAME_LENGTH_METHODS = ("confidence", "logprob", "selected", "output")
 # longer answers are rare, so they share one row
@@ -40,7 +42,7 @@ LONGEST_ROW = 8
 
 
 def method_sets(num_layers: int) -> dict[str, list[str]]:
-    """the output baseline, two smaller versions of it, and three with layer features added"""
+    """the output baseline, two smaller versions, three with layer features added, two without the last layer"""
     families = candidate_feature_sets(num_layers)
     entropies = families["entropy_resid"]
     no_length = [entropies[-1], "final_conf", LOGPROB_COLUMN]
@@ -48,6 +50,9 @@ def method_sets(num_layers: int) -> dict[str, list[str]]:
     earlier = entropies[:-1]
     scalars = families["scalars"]
     rest = families["trajectory"] + families["entropy_attn"] + families["entropy_mlp"]
+    earlier_layers = earlier + scalars
+    for family in ("trajectory", "entropy_attn", "entropy_mlp"):
+        earlier_layers = earlier_layers + families[family][:-1]
     return {
         REFERENCE: output,
         "output_no_length": no_length,
@@ -55,18 +60,25 @@ def method_sets(num_layers: int) -> dict[str, list[str]]:
         "output_plus_entropy": output + earlier,
         "output_plus_scalars": output + scalars,
         "output_plus_all_layers": output + earlier + scalars + rest,
+        "earlier_entropy": earlier,
+        "earlier_layers": earlier_layers,
     }
 
 
+def check_source(frozen: FrozenDetector, part: str, meta: dict, fields: tuple = SOURCE_FIELDS) -> None:
+    """one feature folder must share the fit run's model, tokenizer, lens file and cache layout"""
+    check_features_match(frozen, meta)
+    for name in fields:
+        expected = frozen.fit_source.get(name)
+        found = meta["source"].get(name)
+        if expected is None or found != expected:
+            raise ValueError(f"{part} features have {name} {found!r}, the detector's fit run has {expected!r}")
+
+
 def check_sources(frozen: FrozenDetector, metas: dict) -> None:
-    """every feature folder must share the fit run's model, tokenizer, lens file and cache layout"""
+    """every part must match the fit run, and fit and val must be the runs the detector used"""
     for part, meta in metas.items():
-        check_features_match(frozen, meta)
-        for name in SOURCE_FIELDS:
-            expected = frozen.fit_source.get(name)
-            found = meta["source"].get(name)
-            if expected is None or found != expected:
-                raise ValueError(f"{part} features have {name} {found!r}, the detector's fit run has {expected!r}")
+        check_source(frozen, part, meta)
     for part, run_id in (("fit", frozen.fit_run), ("val", frozen.val_run)):
         if metas[part]["source"]["run_id"] != run_id:
             raise ValueError(f"the detector used {part} run {run_id}, got {metas[part]['source']['run_id']}")
@@ -104,9 +116,10 @@ def fit_methods(fit_rows: pd.DataFrame, val_rows: pd.DataFrame, num_layers: int,
 def same_length_auroc(risk, correct, lengths) -> float:
     """auroc over pairs of answers with equally many tokens, where length itself cannot help"""
     risk = np.asarray(risk, dtype=float)
-    wrong = np.asarray(correct) == 0
-    if not np.isfinite(risk).all():
-        raise ValueError("risk scores must be finite")
+    correct = np.asarray(correct)
+    if not np.isfinite(risk).all() or not np.isin(correct, (0, 1)).all():
+        raise ValueError("risk scores must be finite and labels 0 or 1")
+    wrong = correct == 0
     groups = np.unique(np.asarray(lengths), return_inverse=True)[1]
     ranks = pd.Series(risk).groupby(groups).rank(method="average").to_numpy()
     num_wrong = np.bincount(groups, weights=wrong)
@@ -157,6 +170,19 @@ def answers_by_length(rows: pd.DataFrame) -> pd.DataFrame:
             row[f"share_{label}"] = float(group[label].mean())
         results.append(row)
     return pd.DataFrame(results)
+
+
+def compare_methods(scores: pd.DataFrame, label: str, seed: int, replicates: int, confidence: float) -> pd.DataFrame:
+    """auroc per method with its paired gap to final confidence, the frozen detector and the output baseline"""
+    table = None
+    for reference, name in (("confidence", "confidence"), (DETECTOR, "detector"), (REFERENCE, "output")):
+        against, _ = evaluate_methods(scores, label, seed, replicates, confidence, reference)
+        if table is None:
+            table = against.drop(columns=["kind", "gap_to_reference", "gap_low", "gap_high"])
+        table[f"gap_to_{name}"] = against["gap_to_reference"]
+        table[f"{name}_gap_low"] = against["gap_low"]
+        table[f"{name}_gap_high"] = against["gap_high"]
+    return table
 
 
 def base_scores(frozen: FrozenDetector, rows: pd.DataFrame) -> pd.DataFrame:
@@ -212,13 +238,13 @@ def compare_model(frozen: FrozenDetector, tables: dict, metas: dict, question_fi
             scored["semantic-entropy subset"] = (subset, rows)
         for name, (scores, rows) in scored.items():
             for label in LABEL_COLUMNS:
-                table, _ = evaluate_methods(scores, label, frozen.seed, replicates, interval_level, REFERENCE)
-                table = table.drop(columns=["kind"])
+                table = compare_methods(scores, label, frozen.seed, replicates, interval_level)
                 for column, value in (("label", label), ("l2_rule", rule), ("evaluated_on", name)):
                     table.insert(0, column, value)
                 results.append(table)
                 if rule == "fixed" and name in question_files:
-                    table = compare_same_length(scores, rows["n_tokens"], label, frozen.seed, replicates, interval_level)
+                    table = compare_same_length(scores, rows["n_tokens"], label, frozen.seed, replicates,
+                                                interval_level)
                     table.insert(0, "label", label)
                     table.insert(0, "evaluated_on", name)
                     same_length.append(table)
@@ -238,8 +264,8 @@ def compare_precision(frozen: FrozenDetector, detector, folders: dict, replicate
         manifests[precision] = json.loads((Path(output_dir) / "manifest.json").read_text())
         table, meta = load_features(features_dir)
         check_run(manifests[precision], meta, Path(output_dir).name, precision)
-        if meta["source"].get("lens_sha256") != frozen.fit_source.get("lens_sha256"):
-            raise ValueError(f"{precision} used another lens file than the detector's fit run")
+        # the same TriviaQA questions too, unlike the natural questions folder
+        check_source(frozen, precision, meta, (*SOURCE_FIELDS, "dataset_revision"))
         answers[precision] = pd.read_parquet(Path(output_dir) / "answers.parquet")
         scores = score_records(frozen, table, meta)
         if not (scores["status"] == "ok").all() or not (scores["split"] == "test").all():
@@ -265,6 +291,27 @@ def compare_precision(frozen: FrozenDetector, detector, folders: dict, replicate
     return pd.concat(results, ignore_index=True)
 
 
+def describe_runs(frozen: FrozenDetector, metas: dict) -> dict:
+    """the setup all feature folders share, and what tells each run apart"""
+    setup = {}
+    for name in SOURCE_FIELDS:
+        setup[name] = frozen.fit_source[name]
+    runs = {}
+    for part, meta in metas.items():
+        runs[part] = {}
+        for name in ("run_id", "precision", "seed", "dataset_revision", "splits_file_sha256"):
+            runs[part][name] = meta["source"].get(name)
+    return {"setup": setup, "runs": runs}
+
+
+def hash_files(folder: str | Path, names: tuple) -> dict:
+    """sha256 of files in a run's folder, keyed by the last part of the path"""
+    hashes = {}
+    for name in names:
+        hashes[f"{Path(folder).parent.name}/{Path(folder).name}/{name}"] = sha256_file(Path(folder) / name)
+    return hashes
+
+
 def write_output_baseline(models: dict, question_files: dict, out_dir: str | Path,
                           replicates: int | None = None) -> dict[str, pd.DataFrame]:
     """write output_baseline, same_length, by_length and output_precision csv files and one meta json
@@ -282,8 +329,7 @@ def write_output_baseline(models: dict, question_files: dict, out_dir: str | Pat
         read = {"frozen_config.yaml": sha256_file(files["frozen"])}
         for part, folder in files["features"].items():
             parts[part], metas[part] = load_features(folder)
-            for name in ("features.parquet", "features_meta.json"):
-                read[f"{Path(folder).name}/{name}"] = sha256_file(Path(folder) / name)
+            read.update(hash_files(folder, FEATURE_FILES))
         semantic = None
         if files.get("semantic"):
             semantic = pd.read_parquet(files["semantic"])
@@ -296,14 +342,15 @@ def write_output_baseline(models: dict, question_files: dict, out_dir: str | Pat
             rows = compare_precision(frozen, fitted["fixed"][REFERENCE], files["precision"], draws)
             tables["output_precision"].append(rows.assign(model=model))
             for output_dir, features_dir in files["precision"].values():
-                for path in (Path(output_dir) / "answers.parquet", Path(features_dir) / "features.parquet"):
-                    read[f"{path.parent.name}/{path.name}"] = sha256_file(path)
+                read.update(hash_files(output_dir, ("manifest.json", "answers.parquet")))
+                read.update(hash_files(features_dir, FEATURE_FILES))
         chosen = {}
         for method, detector in fitted["validation"].items():
             chosen[method] = detector.l2
         details[model] = {
             "variant": frozen.variant, "selected_feature_set": frozen.feature_set, "label": frozen.label,
-            "counts": result["counts"], "validation_l2": chosen, "output_detector": asdict(fitted["fixed"][REFERENCE]),
+            **describe_runs(frozen, metas), "counts": result["counts"], "validation_l2": chosen,
+            "output_detector": asdict(fitted["fixed"][REFERENCE]),
             "bootstrap": {"seed": frozen.seed, "replicates": draws,
                           "confidence": frozen.metrics["bootstrap_confidence"]},
             "source_file_sha256": read,
@@ -313,7 +360,8 @@ def write_output_baseline(models: dict, question_files: dict, out_dir: str | Pat
     for name, path in question_files.items():
         questions[name] = {"file": Path(path).name, "sha256": sha256_file(path)}
     meta = {
-        "status": STATUS, "reference": REFERENCE, "models": details, "question_files": questions,
+        "status": STATUS, "output_baseline": REFERENCE, "depth_detector": DETECTOR, "models": details,
+        "question_files": questions,
         "l2_rules": {"fixed": DEFAULT_L2, "validation": L2_GRID}, "numpy_version": np.__version__,
         "pandas_version": pd.__version__, **git_state(),
     }

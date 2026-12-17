@@ -511,7 +511,9 @@ def _output_rows(src: Sources) -> pd.DataFrame:
 def _output_baseline_numbers(src: Sources) -> dict[str, str]:
     """the last-layer baseline beside the detector, on both question sets"""
     sets = {"": "held-out", "NQ": "natural questions"}
-    methods = {"Conf": "confidence", "Sel": "selected", "Out": "output", "Two": "confidence_and_length",
+    # short is the baseline without the answer length, two is confidence and the length
+    methods = {"Conf": "confidence", "Sel": "selected", "Out": "output", "Short": "output_no_length",
+               "Two": "confidence_and_length", "Early": "earlier_layers",
                "OutEnt": "output_plus_entropy", "OutAll": "output_plus_all_layers"}
     parts = {"": 0, "Low": 1, "High": 2}
     names = []
@@ -521,7 +523,8 @@ def _output_baseline_numbers(src: Sources) -> dict[str, str]:
                 # the main table already gives these two on TriviaQA
                 if tag or key not in ("Conf", "Sel"):
                     names.append(f"{prefix}{tag}{key}AUROC")
-            for key in ("SelOutGap", "OutEntGap", "OutAllGap", "SameSelGap"):
+            for key in ("SelOutGap", "SelShortGap", "SelTwoGap", "OutEntGap", "OutAllGap", "EarlyConfGap",
+                        "SameSelGap"):
                 for part in parts:
                     names.append(f"{prefix}{tag}{key}{part}")
             names.extend([f"{prefix}{tag}SameConfAUROC", f"{prefix}{tag}SameSelAUROC", f"{prefix}{tag}SameOutAUROC"])
@@ -545,20 +548,66 @@ def _output_baseline_numbers(src: Sources) -> dict[str, str]:
                     out[f"{start}{key}AUROC"] = dec(rows.loc[(model, where, method), "auroc"])
             for key, method in (("Conf", "confidence"), ("Sel", "selected"), ("Out", "output")):
                 out[f"{start}Same{key}AUROC"] = dec(same.loc[(model, where, method), "auroc"])
-            gaps = {"SelOutGap": rows.loc[(model, where, "selected")],
-                    "OutEntGap": rows.loc[(model, where, "output_plus_entropy")],
-                    "OutAllGap": rows.loc[(model, where, "output_plus_all_layers")],
-                    "SameSelGap": same.loc[(model, where, "selected")]}
-            for key, row in gaps.items():
-                point = "gap_to_confidence" if key == "SameSelGap" else "gap_to_reference"
-                for part, column in (("", point), ("Low", "gap_low"), ("High", "gap_high")):
+            for key, method in (("SelOutGap", "selected"), ("OutEntGap", "output_plus_entropy"),
+                                ("OutAllGap", "output_plus_all_layers")):
+                row = rows.loc[(model, where, method)]
+                for part, column in (("", "gap_to_output"), ("Low", "output_gap_low"), ("High", "output_gap_high")):
                     out[f"{start}{key}{part}"] = signed(row[column])
+            for key, method in (("SelShortGap", "output_no_length"), ("SelTwoGap", "confidence_and_length")):
+                row = rows.loc[(model, where, method)]
+                # the table has the method minus the detector, so the sign and the ends swap
+                for part, column in (("", "gap_to_detector"), ("Low", "detector_gap_high"),
+                                     ("High", "detector_gap_low")):
+                    out[f"{start}{key}{part}"] = signed(-row[column])
+            row = rows.loc[(model, where, "earlier_layers")]
+            for part, column in (("", "gap_to_confidence"), ("Low", "confidence_gap_low"),
+                                 ("High", "confidence_gap_high")):
+                out[f"{start}EarlyConfGap{part}"] = signed(row[column])
+            row = same.loc[(model, where, "selected")]
+            for part, column in (("", "gap_to_confidence"), ("Low", "gap_low"), ("High", "gap_high")):
+                out[f"{start}SameSelGap{part}"] = signed(row[column])
     out["SubsetOutAUROC"] = dec(rows.loc[("qwen", "semantic-entropy subset", "output"), "auroc"])
     precision = pd.read_csv(src.results / OUTPUT_PRECISION).set_index(["method", "questions", "precision"])
     four_bit = precision.loc[("output", "matched", "int4")]
     for part, column in (("", "auroc_delta"), ("Low", "delta_ci_low"), ("High", "delta_ci_high")):
         out[f"MatchedOutFourBitGap{part}"] = signed(four_bit[column])
     return out
+
+
+def _gap_problems(table: pd.DataFrame, columns: tuple, reference: str, name: str) -> list[str]:
+    """a gap must be the method's auroc minus the reference's and lie inside its interval"""
+    problems = []
+    gap, low, high = columns
+    blocks = []
+    for column in ("model", "evaluated_on", "l2_rule", "label"):
+        if column in table:
+            blocks.append(column)
+    for block, rows in table.groupby(blocks):
+        rows = rows.set_index("method")
+        others = rows.drop(index=reference)
+        off = (others["auroc"] - rows.loc[reference, "auroc"] - others[gap]).abs()
+        inside = (others[low] <= others[gap]) & (others[gap] <= others[high])
+        for method in others.index[~(off <= 1e-9) | ~inside]:
+            problems.append(f"the {name}'s {' '.join(block)} {method} {gap} does not fit its AUROC or interval")
+    return problems
+
+
+def _published_rows(src: Sources) -> list[tuple]:
+    """the detector, confidence and log prob rows of the main and transfer tables, with n and intervals"""
+    found = []
+    if (src.results / MAIN_TABLE).exists():
+        for row in pd.read_csv(src.results / MAIN_TABLE).itertuples():
+            found.append(((row.model, row.evaluated_on, row.method), (row.n, row.auroc, row.auroc_low, row.auroc_high)))
+    if (src.results / TRANSFER).exists():
+        table = pd.read_csv(src.results / TRANSFER)
+        for row in table[table["label"] == "correct_strict"].itertuples():
+            found.append(((row.model, "natural questions", row.method),
+                          (row.nq_n, row.nq_auroc, row.nq_low, row.nq_high)))
+    kept = []
+    for key, values in found:
+        if key[2] in ("confidence", "logprob", "selected"):
+            kept.append((key, values))
+    return kept
 
 
 def output_baseline_problems(src: Sources) -> list[str]:
@@ -569,30 +618,33 @@ def output_baseline_problems(src: Sources) -> list[str]:
         if not (src.results / name).exists():
             return [f"the output baseline has no {Path(name).name}"]
     problems = []
+    table = pd.read_csv(src.results / OUTPUT_BASELINE)
+    for reference, name in (("confidence", "confidence"), ("selected", "detector"), ("output", "output")):
+        columns = (f"gap_to_{name}", f"{name}_gap_low", f"{name}_gap_high")
+        problems.extend(_gap_problems(table, columns, reference, "output baseline"))
+    problems.extend(_gap_problems(pd.read_csv(src.results / OUTPUT_SAME_LENGTH),
+                                  ("gap_to_confidence", "gap_low", "gap_high"), "confidence", "same-length table"))
     rows = _output_rows(src)
-    meta = json.loads((src.results / OUTPUT_META).read_text())
-    pairs = []
-    if (src.results / MAIN_TABLE).exists():
-        table = pd.read_csv(src.results / MAIN_TABLE)
-        for row in table[table["method"].isin(["confidence", "logprob", "selected"])].itertuples():
-            pairs.append(((row.model, row.evaluated_on, row.method), row.auroc))
-    if (src.results / TRANSFER).exists():
-        table = pd.read_csv(src.results / TRANSFER)
-        table = table[(table["label"] == "correct_strict") & table["method"].isin(["confidence", "logprob", "selected"])]
-        for row in table.itertuples():
-            pairs.append(((row.model, "natural questions", row.method), row.nq_auroc))
-    for key, expected in pairs:
-        if key not in rows.index or not abs(rows.loc[key, "auroc"] - expected) <= 1e-9:
-            problems.append(f"the output baseline's {' '.join(key)} AUROC differs from the published table")
-    if (src.results / PRECISION_MATCHED).exists():
-        matched = pd.read_csv(src.results / PRECISION_MATCHED).set_index("precision")["auroc_delta"]
-        again = pd.read_csv(src.results / OUTPUT_PRECISION).set_index(["method", "questions", "precision"])
-        if not abs(again.loc[("selected", "matched", "int4"), "auroc_delta"] - matched["int4"]) <= 1e-9:
-            problems.append("the output baseline's matched 4-bit change differs from the precision table")
+    columns = ["n", "auroc", "auroc_low", "auroc_high"]
+    for key, expected in _published_rows(src):
+        if key not in rows.index or not ((rows.loc[key, columns].astype(float) - list(expected)).abs() <= 1e-9).all():
+            problems.append(f"the output baseline's {' '.join(key)} row differs from the published table")
+    again = pd.read_csv(src.results / OUTPUT_PRECISION).set_index(["method", "questions", "precision"]).sort_index()
+    columns = ["auroc", "auroc_ci_low", "auroc_ci_high", "auroc_delta", "delta_ci_low", "delta_ci_high"]
+    for questions, path in (("matched", PRECISION_MATCHED), ("all", PRECISION_FULL)):
+        if not (src.results / path).exists():
+            continue
+        published = pd.read_csv(src.results / path).set_index("precision")[columns]
+        off = (again.loc[("selected", questions), columns] - published).abs()
+        for precision in off.index[~(off <= 1e-9).all(axis=1)]:
+            problems.append(f"the output baseline's {questions} {precision} detector row differs from the "
+                            "precision table")
     if (src.results / MAIN_TABLE_META).exists():
         runs = json.loads((src.results / MAIN_TABLE_META).read_text())["runs"]
-        for model, details in meta["models"].items():
-            if details["source_file_sha256"]["frozen_config.yaml"] != runs[model]["frozen_config_sha256"]:
+        models = json.loads((src.results / OUTPUT_META).read_text())["models"]
+        for model in MAIN_TABLE_MODEL.values():
+            used = models.get(model, {}).get("source_file_sha256", {}).get("frozen_config.yaml")
+            if used != runs.get(model, {}).get("frozen_config_sha256"):
                 problems.append(f"the output baseline used another frozen {model} detector than the main table")
     return problems
 
