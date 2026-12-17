@@ -29,7 +29,8 @@ def main() -> None:
         raise SystemExit(f"{out} already exists, pass --force to redraw it")
     splits = pd.read_csv(args.splits, dtype={"question_id": str})
     subset = pick_subset(splits, args.size)
-    subset.to_csv(out, index=False)
+    # runs record this file's hash, so windows must not write its own line endings
+    subset.to_csv(out, index=False, lineterminator="\n")
     print(f"wrote {len(subset)} {subset['split'].iloc[0]} ids to {out}")
 
 

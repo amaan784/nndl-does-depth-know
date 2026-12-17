@@ -21,8 +21,10 @@
   "review_selection": "10 lowest and 10 highest confidence errors, ties by question ID",
   "review_status": "pending human review",
   "n_review_candidates": 20,
-  "example_rule": "Longest consecutive non-final top-token run, then distinct earliest and latest final convergence",
+  "example_rule": "Longest run of an accepted one-token answer later replaced by a wrong one-token answer, then distinct earliest and latest final convergence",
   "n_example_candidates": 3000,
+  "n_wrong_one_token_answers": 191,
+  "n_dropped_answers": 30,
   "source_hashes": {
     "outputs/qwen25-1.5b_fp16_test_tuned/answers.parquet": "a9d7f4751458a95fc858032122540d6703f58afa755b461c68f757c62d5df484",
     "features/qwen25-1.5b_fp16_test_tuned/features.parquet": "a2a94aa0aea45d270c9c6fc19ea07d4ecd385ec838c23451a9783582d5c1921c",
@@ -33,11 +35,11 @@
     "frozen/qwen25-1.5b/frozen_config.yaml": "0d3f82c0fa5f34eb541c7562fc3826110f8cee4d80abb628dc0852a613eb25cf"
   },
   "splits_sha256": "8289957a9b17de79bc650af4ccefb7d40a3d429dfa0e2b65da7293aab5362b4c",
-  "script_sha256": "41fdd665400a3550bbfef2a56a7ce15d6c4e97d984c307045b8adf246f307902",
-  "python": "3.12.7",
-  "platform": "macOS-26.6.2-arm64-arm-64bit",
-  "numpy": "2.5.5",
-  "pandas": "3.1.2",
-  "runtime_seconds": 2.75,
+  "script_sha256": "793d57f1d0e0952a40f7c022f4c19655ee57428882508f4c33e1816201a1b452",
+  "python": "3.12.5",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "numpy": "2.2.6",
+  "pandas": "2.3.3",
+  "runtime_seconds": 9.688,
   "seed": null
 }

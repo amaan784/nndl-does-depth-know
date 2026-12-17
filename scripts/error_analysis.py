@@ -1,4 +1,7 @@
-"""CPU-only error quartiles and illustrative traces from saved Qwen FP16 results."""
+"""CPU-only error quartiles and illustrative traces from saved Qwen FP16 results.
+
+The example figure names tokens, so the run's tokenizer is read from the Hugging Face cache or hub.
+"""
 from __future__ import annotations
 
 import argparse
@@ -13,6 +16,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from ddk.grading import grade
+from ddk.precision_eval import check_run, check_saved_risks
+from ddk.scorer import load_frozen
 from ddk.trajectory import scalar_features, trace_from_rows
 
 RUN = "qwen25-1.5b_fp16_test_tuned"
@@ -80,13 +86,43 @@ def review_rows(wrong, traj_cols, variant):
                  "risk_percentile", *traj_cols, "trace_observation", "review_status", "review_note"]]
 
 
-def longest_nonfinal_run(top_tokens):
-    """Inclusive 1-indexed boundaries of the longest run whose token is not the final winner."""
+def keep_review_notes(rows, path):
+    """carry the notes of an earlier run over, or refuse when they are about other rows"""
+    if not path.exists():
+        return rows
+    old = pd.read_csv(path, dtype={"question_id": str}, keep_default_na=False)
+    if old.review_status.eq("pending").all() and old.review_note.eq("").all():
+        return rows
+    # the notes quote the trace and the accepted answers, so those must be the same too
+    for column in ("question_id", "extracted_answer", "reference_aliases", "trace_observation"):
+        if old[column].tolist() != rows[column].tolist():
+            raise ValueError(f"{path} holds review notes about other rows ({column} differs), move it away first")
+    rows = rows.copy()
+    rows["review_status"] = old.review_status.to_numpy()
+    rows["review_note"] = old.review_note.to_numpy()
+    return rows
+
+
+def accepted_tokens(top_tokens, aliases, decode):
+    """top tokens other than the final one whose text alone is an accepted answer"""
+    accepted = set()
+    for token in set(top_tokens) - {top_tokens[-1]}:
+        if grade(decode(token), list(aliases)).correct_strict:
+            accepted.add(token)
+    return accepted
+
+
+def longest_nonfinal_run(top_tokens, allowed=None):
+    """Inclusive 1-indexed boundaries of the longest run whose token is not the final winner.
+
+    with allowed given, only runs of those tokens count
+    """
     best = (0, None, None)
     start = 0
     for end in range(1, len(top_tokens) + 1):
         if end == len(top_tokens) or top_tokens[end] != top_tokens[start]:
-            if top_tokens[start] != top_tokens[-1] and end - start > best[0]:
+            counts = allowed is None or top_tokens[start] in allowed
+            if counts and top_tokens[start] != top_tokens[-1] and end - start > best[0]:
                 best = (end - start, start + 1, end)
             start = end
     return best
@@ -96,10 +132,10 @@ def choose_examples(candidates):
     """Pick distinct, deterministic extreme cases; these illustrate rather than estimate prevalence."""
     if len(candidates) < 3:
         raise ValueError("Need at least three valid first-content traces")
-    overturned = candidates[candidates.nonfinal_run_length >= 2].sort_values(
-        ["nonfinal_run_length", "d", "question_id"], ascending=[False, False, True])
+    overturned = candidates[candidates.answer_run_length >= 2].sort_values(
+        ["answer_run_length", "d", "question_id"], ascending=[False, False, True])
     if overturned.empty:
-        raise ValueError("No stable non-final run found; cannot claim an overturned example")
+        raise ValueError("No accepted answer was held and dropped; cannot claim an overturned example")
     overturned = overturned.iloc[0]
     rest = candidates[candidates.question_id != overturned.question_id]
     early = rest.sort_values(["d", "f", "question_id"]).iloc[0]
@@ -145,7 +181,23 @@ def feature_records(answers, features, scores, expected_ids):
     return a, records, first, traj_cols, meta
 
 
-def build_candidates(a, first, layers, traj_cols):
+def wrong_one_token(answer):
+    """an answer of one token that is wrong under the lenient rule too"""
+    return bool(answer.answer_token_end - answer.answer_token_start == 1 and not answer.correct_lenient)
+
+
+def dropped_answer_run(answer, top_tokens, decode):
+    """longest run of an accepted one-token answer that a wrong one-token answer replaced
+
+    both answers are whole tokens, so the trace compares two complete answers. a generic opener
+    such as "The" never counts
+    """
+    if not wrong_one_token(answer):
+        return (0, None, None)
+    return longest_nonfinal_run(top_tokens, accepted_tokens(top_tokens, answer.aliases, decode))
+
+
+def build_candidates(a, first, layers, traj_cols, decode):
     valid = first[first.status == "ok"]
     if valid.empty:
         raise ValueError("No eligible first-content traces")
@@ -165,18 +217,20 @@ def build_candidates(a, first, layers, traj_cols):
             trace.p_final, valid.loc[qid, traj_cols].to_numpy(dtype=float)
         ):
             raise ValueError(f"{qid}: reconstructed first-content trace differs from saved features")
-        length, start, end = longest_nonfinal_run(trace.top_tokens)
+        length, start, end = dropped_answer_run(a.loc[qid], trace.top_tokens, decode)
+        held_token = decode(trace.top_tokens[start - 1]) if length else ""
         rows.append({"question_id": qid, **scalars, "final_conf": trace.final_confidence,
                      "answer_token_index": int(group.answer_token_index.iloc[0]),
-                     "nonfinal_run_length": length, "nonfinal_run_start": start,
-                     "nonfinal_run_end": end})
+                     "final_token": decode(trace.top_tokens[-1]),
+                     "wrong_one_token": wrong_one_token(a.loc[qid]), "answer_run_length": length,
+                     "answer_run_start": start, "answer_run_end": end, "answer_run_token": held_token})
         traces[qid] = trace
     if set(traces) != set(valid.index):
         raise ValueError("Missing eligible first-content cache traces")
     return pd.DataFrame(rows), traces
 
 
-def example_tables(examples, a, records, traces):
+def example_tables(examples, a, records, traces, decode):
     case_rows, layer_rows = [], []
     risk_by_id = records.set_index("question_id")["risk"]
     for kind, row in examples:
@@ -187,11 +241,13 @@ def example_tables(examples, a, records, traces):
                           "extracted_answer": answer.extracted_answer,
                           "reference_aliases": alias_text(answer.aliases),
                           "correct_strict": int(answer.correct_strict),
-                          "risk": risk_by_id.get(qid, np.nan)})
+                          # d, f, r and final_conf are the first content token's, this is the answer's
+                          "aggregate_risk": risk_by_id.get(qid, np.nan)})
         for layer, (top, prob) in enumerate(zip(trace.top_tokens, trace.p_final), 1):
             layer_rows.append({"example": kind, "question_id": qid,
                                "answer_token_index": int(row.answer_token_index), "layer": layer,
-                               "top_token_id": top, "final_top_token_id": trace.top_tokens[-1],
+                               "top_token_id": top, "top_token": decode(top),
+                               "final_top_token_id": trace.top_tokens[-1],
                                "top_matches_final": int(top == trace.top_tokens[-1]), "p_final_token": prob})
     return pd.DataFrame(case_rows), pd.DataFrame(layer_rows)
 
@@ -206,7 +262,7 @@ def plot_examples(cases, layer_rows, destination):
         text = f"{row.example.replace('_', ' ').title()} | {row.question_id} | {'correct' if row.correct_strict else 'incorrect'}"
         titles.append(text + "\n" + textwrap.fill(f"Q: {row.question}", 95) + "\n"
                       + textwrap.fill(f"A: {row.extracted_answer}", 95)
-                      + f"\nd={row.d:.3f}, f={row.f:.0f}, r={row.r:.3f}")
+                      + f"\nd={row.d:.3f}, f={row.f:.0f}, r={row.r:.3f}, final top token '{row.final_token}'")
     fig, axes = plt.subplots(3, 1, figsize=(9, max(10, 7 + 0.27 * sum(t.count("\n") for t in titles))),
                              constrained_layout=True)
     for ax, row, title in zip(axes, cases.itertuples(index=False), titles):
@@ -216,14 +272,47 @@ def plot_examples(cases, layer_rows, destination):
         ax.scatter(match.layer, match.p_final_token, color="black", s=12, label="Top token equals final top")
         ax.axvline(round(row.d * len(t)), color="0.4", linestyle="--", label="Final convergence layer")
         if row.example == "overturned_run":
-            ax.axvspan(row.nonfinal_run_start - .5, row.nonfinal_run_end + .5,
-                       color="0.8", alpha=.6, label="Stable non-final token")
+            label = f"Top token is '{row.answer_run_token}', an accepted answer"
+            # every such layer, since the token can come back after its longest run
+            for layer in t.layer[t.top_token == row.answer_run_token]:
+                ax.axvspan(layer - .5, layer + .5, color="0.8", alpha=.6, linewidth=0, label=label)
+                label = None
         ax.set(title=title, ylabel="P(final top token)", xlabel="Layer", ylim=(0, 1.03),
                xlim=(0.5, len(t) + 0.5))
         ax.legend(loc="best", fontsize=8, frameon=False)
     fig.suptitle("Qwen2.5-1.5B FP16 | TriviaQA test | tuned lens, first-content token", fontsize=12)
     fig.savefig(destination)
     plt.close(fig)
+
+
+def check_inputs(root, features, scores):
+    """refuse a run, features or scores that do not belong to the frozen detector"""
+    manifest = json.loads((root / "outputs" / RUN / "manifest.json").read_text())
+    features_meta = json.loads((root / "features" / RUN / "features_meta.json").read_text())
+    frozen = load_frozen(root / "frozen" / "qwen25-1.5b" / "frozen_config.yaml")
+    check_run(manifest, features_meta, RUN, "fp16")
+    check_saved_risks(frozen, features, features_meta, scores)
+    return manifest
+
+
+def token_decoder(manifest):
+    """text of one token, from the tokenizer revision the run used"""
+    from transformers import AutoTokenizer
+
+    tokenizer = AutoTokenizer.from_pretrained(manifest["model_name"], revision=manifest["tokenizer_revision"])
+    texts = {}
+
+    def decode(token):
+        if token not in texts:
+            texts[token] = tokenizer.decode([token])
+        return texts[token]
+
+    return decode
+
+
+def text_sha256(path):
+    """hash of a text file with unix line endings, so windows gives the same one"""
+    return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
 def sha256(path):
@@ -246,6 +335,7 @@ def main():
     paths = [run_dir / "answers.parquet", feature_dir / "features.parquet",
              feature_dir / "heldout_scores.parquet", run_dir / "token_layers.parquet"]
     answers, features, scores = (pd.read_parquet(p) for p in paths[:3])
+    decode = token_decoder(check_inputs(args.outputs_root, features, scores))
     layers = pd.read_parquet(paths[3], columns=["run_id", "question_id", "sample_idx",
         "answer_token_index", "layer", "top_token_id", "final_top_token_id", "p_final_token",
         "entropy_resid", "entropy_attn", "entropy_mlp"])
@@ -253,9 +343,9 @@ def main():
     expected = splits.loc[splits["split"] == "test", "question_id"].tolist()
     a, records, first, trajectory, meta = feature_records(answers, features, scores, expected)
     quartiles, wrong = confidence_quartiles(records[records.correct_strict == 0], trajectory)
-    reviewed = review_rows(wrong, trajectory, meta["variant"])
-    candidates, traces = build_candidates(a, first, layers, trajectory)
-    cases, example_layers = example_tables(choose_examples(candidates), a, records, traces)
+    reviewed = keep_review_notes(review_rows(wrong, trajectory, meta["variant"]), args.out_dir / "reviewed_errors.csv")
+    candidates, traces = build_candidates(a, first, layers, trajectory, decode)
+    cases, example_layers = example_tables(choose_examples(candidates), a, records, traces, decode)
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     quartiles.to_csv(args.out_dir / "error_quartiles.csv", index=False)
@@ -270,18 +360,21 @@ def main():
                  "quartile_rule": "Sort wrong eligible records by final confidence then question ID; split into four near-equal rank bins; ties may cross boundaries",
                  "review_selection": "10 lowest and 10 highest confidence errors, ties by question ID",
                  "review_status": "pending human review", "n_review_candidates": len(reviewed),
-                 "example_rule": "Longest consecutive non-final top-token run, then distinct earliest and latest final convergence",
-                 "n_example_candidates": len(candidates), "source_hashes": {
-                     str(p.relative_to(args.outputs_root)): sha256(p) for p in paths},
-                 "splits_sha256": sha256(args.splits), "script_sha256": sha256(Path(__file__)),
+                 "example_rule": "Longest run of an accepted one-token answer later replaced by a wrong one-token answer, then distinct earliest and latest final convergence",
+                 "n_example_candidates": len(candidates),
+                 # the overturned example is drawn from the second count, out of the first
+                 "n_wrong_one_token_answers": int(candidates.wrong_one_token.sum()),
+                 "n_dropped_answers": int((candidates.answer_run_length >= 1).sum()), "source_hashes": {
+                     p.relative_to(args.outputs_root).as_posix(): sha256(p) for p in paths},
+                 "splits_sha256": sha256(args.splits), "script_sha256": text_sha256(Path(__file__)),
                  "python": platform.python_version(), "platform": platform.platform(),
                  "numpy": np.__version__, "pandas": pd.__version__,
                  "runtime_seconds": round(time.monotonic() - start, 3), "seed": None})
     (args.out_dir / "error_analysis_meta.json").write_text(json.dumps(meta, indent=2) + "\n")
     print(f"Variant: {meta['variant']}; wrong eligible: {meta['n_wrong_eligible']}/{meta['n_wrong_total']}")
     print(quartiles[[c for c in quartiles.columns if not c.startswith("mean_traj_")]].to_string(index=False))
-    print(cases[["example", "question_id", "correct_strict", "d", "f", "r", "nonfinal_run_length"]].to_string(index=False))
-    print(f"Saved {len(reviewed)} pending review cases and 3 example traces to {args.out_dir}")
+    print(cases[["example", "question_id", "correct_strict", "d", "f", "r", "final_token", "answer_run_token"]].to_string(index=False))
+    print(f"Saved {len(reviewed)} review cases, {reviewed.review_note.ne('').sum()} with notes, and 3 example traces to {args.out_dir}")
 
 
 if __name__ == "__main__":

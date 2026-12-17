@@ -40,7 +40,8 @@ def main() -> None:
 
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    df.to_csv(out, index=False)
+    # runs record this file's hash, so windows must not write its own line endings
+    df.to_csv(out, index=False, lineterminator="\n")
     meta = {
         "dataset": DATASET,
         "subset": SUBSET,
