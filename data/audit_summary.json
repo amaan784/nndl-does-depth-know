@@ -1,34 +1,34 @@
 {
   "n": 100,
   "labels": {
-    "clear_error": 84,
-    "paraphrase": 10,
+    "clear_error": 83,
+    "paraphrase": 11,
     "ambiguous": 6
   },
   "per_model": {
     "qwen2.5-1.5b": {
       "labels": {
-        "clear_error": 42,
-        "paraphrase": 5,
+        "clear_error": 41,
+        "paraphrase": 6,
         "ambiguous": 3
       },
       "paraphrase_share": {
-        "k": 5,
+        "k": 6,
         "n": 50,
-        "rate": 0.1,
+        "rate": 0.12,
         "wilson95": [
-          0.0435,
-          0.2136
+          0.0562,
+          0.2381
         ]
       },
-      "paraphrase_share_weighted": 0.0997,
+      "paraphrase_share_weighted": 0.12,
       "lenient_recall": {
         "k": 1,
-        "n": 5,
-        "rate": 0.2,
+        "n": 6,
+        "rate": 0.1667,
         "wilson95": [
-          0.0362,
-          0.6245
+          0.0301,
+          0.5635
         ]
       }
     },
@@ -61,11 +61,11 @@
   },
   "lenient_recall": {
     "k": 3,
-    "n": 10,
-    "rate": 0.3,
+    "n": 11,
+    "rate": 0.2727,
     "wilson95": [
-      0.1078,
-      0.6032
+      0.0975,
+      0.5657
     ]
   },
   "lenient_precision": {

@@ -355,6 +355,39 @@ def test_blind_check_agrees_as_documented():
     assert sorted(blind.index[blind["label"] != second["label"].reindex(blind.index)]) == ["a011", "a074"]
 
 
+def _unsettled(audit, second, blind):
+    """Rows whose final label is not the majority of their labels."""
+    wrong = []
+    for audit_id in audit.index:
+        votes = [audit.loc[audit_id, "first_pass_label"], second.loc[audit_id, "label"]]
+        if audit_id in blind.index:
+            votes.append(blind.loc[audit_id, "label"])
+        # more than half, so two labels must agree and a three-way split settles nothing
+        if votes.count(audit.loc[audit_id, "label"]) * 2 <= len(votes):
+            wrong.append(audit_id)
+    return wrong
+
+
+def test_the_final_label_is_the_majority():
+    audit = pd.read_csv(ROOT / "data" / "audit.csv", keep_default_na=False).set_index("audit_id")
+    second = pd.read_csv(ROOT / "data" / "audit_second_pass.csv", keep_default_na=False).set_index("audit_id")
+    blind = pd.read_csv(ROOT / "data" / "audit_blind_check.csv", keep_default_na=False).set_index("audit_id")
+    assert _unsettled(audit, second, blind) == []
+    changed = audit[audit["label"] != audit["first_pass_label"]]
+    assert changed["label"].to_dict() == {"a003": "paraphrase", "a041": "ambiguous"}
+
+    # the blind check alone cannot move a row, and a row without it keeps the label both passes gave
+    edited = audit.copy()
+    edited.loc["a074", "label"] = "clear_error"
+    edited.loc["a000", "label"] = "ambiguous"
+    assert "a000" not in blind.index
+    assert _unsettled(edited, second, blind) == ["a000", "a074"]
+    # three different labels settle nothing
+    split = blind.copy()
+    split.loc["a041", "label"] = "paraphrase"
+    assert _unsettled(audit, second, split) == ["a041"]
+
+
 def test_an_invalid_first_pass_label_is_reported():
     audit = pd.read_csv(ROOT / "data" / "audit.csv", keep_default_na=False)
     assert validate(audit) == []
