@@ -1,0 +1,34 @@
+{
+  "seed": 20261205,
+  "per_stratum": 25,
+  "grader_version": "v2",
+  "runs": [
+    "qwen25-1.5b_fp16_fit",
+    "qwen25-1.5b_fp16_val",
+    "smollm2-1.7b_fp16_fit",
+    "smollm2-1.7b_fp16_val"
+  ],
+  "strata": {
+    "qwen2.5-1.5b/fit": {
+      "answers": 1000,
+      "strict_failures": 695,
+      "lenient_only": 23
+    },
+    "qwen2.5-1.5b/val": {
+      "answers": 1000,
+      "strict_failures": 673,
+      "lenient_only": 20
+    },
+    "smollm2-1.7b/fit": {
+      "answers": 1000,
+      "strict_failures": 720,
+      "lenient_only": 15
+    },
+    "smollm2-1.7b/val": {
+      "answers": 1000,
+      "strict_failures": 706,
+      "lenient_only": 14
+    }
+  },
+  "sample_sha256": "827f3c3be75b94333a13f8166e11deba188277f65dd7d811681fcb7d112f4d4a"
+}

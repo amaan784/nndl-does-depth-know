@@ -295,3 +295,27 @@ def test_grader_is_frozen_after_the_audit():
     assert frozen["grader_version"] == GRADER_VERSION
     assert behavior_sha256(regrade(audit)) == frozen["grader_behavior_sha256"], "grading behavior changed after the audit"
     assert summarize(audit, meta) == frozen
+
+
+@pytest.mark.skipif(not (ROOT / "data" / "audit_second_pass.csv").exists(), reason="no second pass")
+def test_second_pass_covers_the_audit_and_agrees_as_documented():
+    audit = pd.read_csv(ROOT / "data" / "audit.csv", keep_default_na=False).set_index("audit_id")
+    second = pd.read_csv(ROOT / "data" / "audit_second_pass.csv", keep_default_na=False).set_index("audit_id")
+    assert sorted(second.index) == sorted(audit.index) and second.index.is_unique
+    assert set(second["label"]) <= set(LABELS)
+    assert second["reason"].str.strip().ne("").all()
+    differ = audit.index[audit["label"] != second["label"].reindex(audit.index)]
+    assert sorted(differ) == ["a003", "a011", "a041"]
+
+
+@pytest.mark.skipif(not (ROOT / "data" / "audit_summary.json").exists(), reason="audit not summarized yet")
+def test_a_relabeled_row_no_longer_matches_the_frozen_summary():
+    frozen = json.loads((ROOT / "data" / "audit_summary.json").read_text())
+    meta = json.loads((ROOT / "data" / "audit_sample.json").read_text())
+    audit = pd.read_csv(ROOT / "data" / "audit.csv", keep_default_na=False)
+    audit.loc[audit["audit_id"] == "a000", "label"] = "paraphrase"
+    assert summarize(audit, meta) != frozen
+    # a label outside the three is refused, not counted
+    audit.loc[audit["audit_id"] == "a000", "label"] = "correct"
+    with pytest.raises(ValueError, match="a000"):
+        summarize(audit, meta)

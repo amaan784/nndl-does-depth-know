@@ -1,4 +1,4 @@
-"""Failure audit: 100 exact-match failures from dev data, labeled by hand.
+"""Failure audit: 100 exact-match failures from dev data, each read and labeled.
 
 Labels:
   clear_error  the answer is wrong

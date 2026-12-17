@@ -149,6 +149,9 @@ python scripts/run.py --config ... --no-cache                          # generat
   - the share of strict failures that are actually right, per model, raw and reweighted by each stratum's failure count (the strata are equal in size, not proportional)
   - the lenient rule's recall (paraphrases it credits) and precision (credited rows that are paraphrases), each as k, n, rate and a 95% Wilson interval. Few failures are lenient-credited, so precision rests on a small n, and ambiguous rows count against it
 - Freeze: the summary stores a hash of what the grader does on the 100 rows (extracted answer, strict, lenient, match type). A test regrades and compares, so a change in grading behavior, in `ddk/grading.py` or the stop rule it uses, fails until a new audit is done and `GRADER_VERSION` is bumped. Comment edits pass.
+- How it was labeled: two separate AI passes read all 100 rows, and no person has checked the labels yet. The second pass saw only the question, the answer and the accepted answers, and its labels are in `data/audit_second_pass.csv`. The first pass could also see the lenient grade. They agreed on 97 rows (Cohen's kappa 0.90). The other three (`a003`, `a011`, `a041`) were settled by looking up the facts, each time to the first pass's label. The paper has to say this, and not call the labels hand-made.
+- Result: 84 clear errors, 10 paraphrases and 6 ambiguous. About 10% of strict failures are right answers in other words (5 of 50 for each model, 95% interval 4% to 21%), so the strict label counts some right answers as wrong. The lenient rule credits 3 of the 10 paraphrases and 1 clear error. The grader stays at v2.
+- The detectors and the main table use the strict label only, so a change to the lenient rule alone would not change their numbers.
 
 ## Handoff check
 
