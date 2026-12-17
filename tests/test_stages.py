@@ -247,10 +247,23 @@ def test_lanes_of_a_stage_never_write_the_same_place():
                     assert owner.setdefault(path, number) == number, (stage.name, path)
 
 
-def test_only_semantic_entropy_goes_online():
+def test_only_semantic_entropy_and_the_slow_tests_go_online():
     for stage, step in all_steps():
         online = ("HF_HUB_OFFLINE", "0") in step.env
-        assert online == (step.argv[0] == "scripts/semantic_entropy.py"), step.argv
+        assert online == (step.argv[0] == "scripts/semantic_entropy.py" or stage.name == "slow-check"), step.argv
+
+
+def test_the_test_stages_run_different_tests():
+    # the fast suite is pytest's default here, so the other two must name their marker
+    markers = {}
+    for name in ("check", "slow-check", "gpu-check"):
+        argv = stages.stages_named(name)[0].lanes[0][0].argv
+        marker = None
+        # the first -m runs pytest itself, a later one picks the tests
+        if "-m" in argv[2:]:
+            marker = argv[argv.index("-m", 2) + 1]
+        markers[name] = marker
+    assert markers == {"check": None, "slow-check": "slow", "gpu-check": "gpu"}
 
 
 def test_named_stages_come_back_once_in_plan_order():

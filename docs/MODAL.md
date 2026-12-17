@@ -26,7 +26,7 @@ The first `modal run` builds the worker image, and later runs reuse it. The imag
 
 - **Code.** Workers clone the commit that `--ref` names (default `main`), as the Colab notebook does. Push a branch before you run it. Every run records that commit.
 - **GPU.** Every GPU step runs on an L4 (`GPU` in `modal_app.py`). fp16 outputs depend on the device type, so keep one GPU type for all main runs. The int8 and int4 alignment bounds were measured on a Colab T4, so run `gpu-check` before the quantized runs to check them on the L4.
-- **No hub calls.** Workers run with `HF_HUB_OFFLINE=1`, since the weights and data are in the image. Only semantic entropy goes online, to look up the NLI model's commit. Hub kernels are off (`use_kernels=False` in both model loaders, and `USE_HUB_KERNELS=0`). transformers 5.26 would otherwise swap unpinned layer code from the Hub into every CUDA model at load time, on Colab too.
+- **No hub calls.** Workers run with `HF_HUB_OFFLINE=1`, since the weights and data are in the image. Only semantic entropy and the slow tests go online, to look up the NLI model's commit. Hub kernels are off (`use_kernels=False` in both model loaders, and `USE_HUB_KERNELS=0`). transformers 5.26 would otherwise swap unpinned layer code from the Hub into every CUDA model at load time, on Colab too.
 - **Lanes.** A stage runs its lanes side by side, one container each. The steps of a lane run one after another.
 - **Detached runs.** A conductor container starts the lanes and waits for them. So `modal run --detach` keeps going after the laptop disconnects. The conductor plans the stages from the pushed commit, so local edits never change what runs. Before you run a group again, check `modal app list` and stop any earlier app still running it, since two apps would write the same run folders.
 - **Saving and resuming.** Lanes commit the volume every 5 minutes and after each step. A run that stops resumes from its last checkpoint when its stage runs again, and a lost container is retried twice.
@@ -60,6 +60,7 @@ python -m ddk.stages pilot,pilot-gate     # or all
 | Stage | GPU | What it runs | Plan |
 |---|---|---|---|
 | `check` | no | the fast test suite in the worker image | |
+| `slow-check` | yes | the `slow` tests, which load both models, the NLI model and the datasets | |
 | `smoke` | yes | 10 Qwen pilot questions, into `smoke/` | Adit |
 | `lens` | yes | one tuned lens per model | Adit |
 | `gpu-check` | yes | `tests/test_modes_gpu.py` with the Qwen lens | Adit |

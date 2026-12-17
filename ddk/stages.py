@@ -253,12 +253,15 @@ def semantic_meta() -> str:
     return f"{SEMANTIC}/{QWEN.key}/semantic_entropy_meta.json"
 
 
+def online() -> tuple:
+    """for a step that looks up the nli model's revision on the hub, its weights come from the image"""
+    return (("HF_HUB_OFFLINE", "0"),)
+
+
 def semantic_step() -> Step:
     run = semantic_run()
     argv = ("scripts/semantic_entropy.py", "--run-dir", f"{OUTPUTS}/{run}", "--out-dir", f"{SEMANTIC}/{QWEN.key}")
-    # the nli model's revision is looked up on the hub, its weights come from the image
-    online = (("HF_HUB_OFFLINE", "0"),)
-    return Step(argv, frozen_configs() + (manifest(run),), done_if=semantic_meta(), env=online)
+    return Step(argv, frozen_configs() + (manifest(run),), done_if=semantic_meta(), env=online())
 
 
 def per_model(make) -> tuple[tuple[Step, ...], ...]:
@@ -274,6 +277,8 @@ def build_stages() -> tuple[Stage, ...]:
     frozen = frozen_configs()
     stages = []
     stages.append(Stage("check", False, ((Step(("-m", "pytest", "-q")),),), "the fast test suite in the worker image"))
+    slow_tests = Step(("-m", "pytest", "-q", "-m", "slow"), env=online())
+    stages.append(Stage("slow-check", True, ((slow_tests,),), "the tests that load the real models and datasets"))
     smoke = run_step("qwen_fp16_pilot", limit=SMOKE_LIMIT, output_dir=SMOKE)
     stages.append(Stage("smoke", True, ((smoke,),), "a 10-question qwen run, kept apart from the real runs"))
     stages.append(Stage("lens", True, per_model(lambda model: [train_lens_step(model)]), "one tuned lens per model"))
