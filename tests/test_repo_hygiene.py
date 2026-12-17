@@ -90,17 +90,6 @@ def md_with_em_dash(root: Path) -> list[str]:
     return bad
 
 
-def csvs_with_crlf(root: Path) -> list[str]:
-    """Tracked data CSVs whose copy on disk has Windows line endings, which changes their sha256."""
-    bad = []
-    for name in tracked_files(root):
-        path = root / name
-        if name.startswith("data/") and name.endswith(".csv") and path.exists():
-            if b"\r\n" in path.read_bytes():
-                bad.append(name)
-    return bad
-
-
 # --- checks on this repo ----------------------------------------------------
 
 def test_no_large_or_private_files_tracked():
@@ -118,12 +107,6 @@ def test_docs_have_no_em_dashes():
     _require_git(ROOT)
     bad = md_with_em_dash(ROOT)
     assert not bad, f"em dashes in: {bad}"
-
-
-def test_data_csvs_keep_unix_line_endings():
-    _require_git(ROOT)
-    bad = csvs_with_crlf(ROOT)
-    assert not bad, f"Windows line endings in {bad}, see the Windows note in README.md"
 
 
 # --- the checks themselves catch bad files ----------------------------------
@@ -217,26 +200,67 @@ def test_em_dash_caught_and_deleted_file_skipped(scratch_repo):
     assert md_with_em_dash(scratch_repo) == ["bad.md"]
 
 
-def _checkout_like_windows(repo: Path, name: str) -> bytes:
-    """Commit a file, then let git write it again the way Git for Windows does by default."""
-    path = repo / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"question_id,split\ntc_1,test\n")
-    _git(repo, "add", "-f", name).check_returncode()
+# --- line endings ---------------------------------------------------------------------
+
+def _windows_checkout(repo: Path, name: str, data: bytes) -> bytes:
+    """Commit data as name, then check it out again as git on Windows would and return the bytes."""
+    shutil.copy(ROOT / ".gitattributes", repo / ".gitattributes")
+    (repo / name).write_bytes(data)
+    _git(repo, "add", "-f", ".gitattributes", name).check_returncode()
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x").check_returncode()
     _git(repo, "config", "core.autocrlf", "true").check_returncode()
-    path.unlink()
+    _git(repo, "config", "core.eol", "crlf").check_returncode()
+    (repo / name).unlink()
     _git(repo, "checkout", "--", name).check_returncode()
-    return path.read_bytes()
+    return (repo / name).read_bytes()
 
 
-def test_gitattributes_keeps_data_csvs_unchanged_on_windows(scratch_repo):
-    shutil.copy(ROOT / ".gitattributes", scratch_repo / ".gitattributes")
-    assert _checkout_like_windows(scratch_repo, "data/splits.csv") == b"question_id,split\ntc_1,test\n"
+def test_hashed_text_files_check_out_with_lf_on_windows(scratch_repo):
+    """Runs record the sha256 of data/splits.csv. A CRLF checkout would change it and fail every check."""
+    assert _windows_checkout(scratch_repo, "splits.csv", b"question_id,split\nq1,fit\n") == b"question_id,split\nq1,fit\n"
+
+
+def test_crlf_text_is_stored_and_checked_out_as_lf(scratch_repo):
+    assert _windows_checkout(scratch_repo, "notes.md", b"a\r\nb\r\n") == b"a\nb\n"
+
+
+def test_binary_files_keep_their_bytes(scratch_repo):
+    data = b"PAR1\x00\r\n\x00\x01"
+    assert _windows_checkout(scratch_repo, "cache.bin", data) == data
+
+
+def test_repo_text_files_are_lf_everywhere():
+    _require_git(ROOT)
+    for path in ("data/splits.csv", "data/audit.csv", "configs/qwen_fp16_test.yaml", "ddk/audit.py"):
+        out = _git(ROOT, "check-attr", "eol", "--", path)
+        assert out.stdout.decode().strip().endswith("eol: lf"), out.stdout
+    index = _git(ROOT, "ls-files", "--eol").stdout.decode().splitlines()
+    assert not [line for line in index if line.split()[0] in ("i/crlf", "i/mixed")]
+
+
+def csvs_with_crlf(root: Path) -> list[str]:
+    """Tracked data CSVs whose copy on disk has Windows line endings, which changes their sha256."""
+    bad = []
+    for name in tracked_files(root):
+        path = root / name
+        if name.startswith("data/") and name.endswith(".csv") and path.exists():
+            if b"\r\n" in path.read_bytes():
+                bad.append(name)
+    return bad
+
+
+def test_data_csvs_keep_unix_line_endings():
+    _require_git(ROOT)
+    bad = csvs_with_crlf(ROOT)
+    assert not bad, f"Windows line endings in {bad}, see the Windows note in README.md"
+
+
+def test_an_old_windows_checkout_is_caught(scratch_repo):
+    """The rule does not rewrite files that were checked out before it, so look at the copy on disk."""
+    (scratch_repo / "data").mkdir()
+    (scratch_repo / "data/splits.csv").write_bytes(b"question_id,split\n")
+    _git(scratch_repo, "add", "-f", "data/splits.csv").check_returncode()
     assert csvs_with_crlf(scratch_repo) == []
-
-
-def test_windows_line_endings_are_caught_without_the_rule(scratch_repo):
-    assert b"\r\n" in _checkout_like_windows(scratch_repo, "data/splits.csv")
-    # only csv files under data/ are compared by hash
-    _checkout_like_windows(scratch_repo, "results/table.csv")
+    (scratch_repo / "data/splits.csv").write_bytes(b"question_id,split\r\n")
+    (scratch_repo / "notes.csv").write_bytes(b"not a data file\r\n")
     assert csvs_with_crlf(scratch_repo) == ["data/splits.csv"]

@@ -1,7 +1,6 @@
 """Failure audit: sampling, label validation, regrading, summary, and the frozen grader."""
 
 import json
-import os
 import sys
 from pathlib import Path
 
@@ -197,6 +196,18 @@ def test_behavior_hash_sees_grading_changes_but_not_reordering(tmp_path, monkeyp
     assert behavior_sha256(regrade(df)) != h
 
 
+def test_behavior_hash_is_the_same_on_windows(tmp_path, monkeypatch):
+    """pandas ends CSV lines with os.linesep unless told otherwise, so the frozen hash once depended on the OS."""
+    import os
+
+    df, _ = _labeled(tmp_path)
+    graded = regrade(df)
+    h = behavior_sha256(graded)
+    monkeypatch.setattr(os, "linesep", "\r\n")
+    assert pd.DataFrame({"a": [1, 2]}).to_csv(index=False) == "a\r\n1\r\n2\r\n"  # the patch reaches pandas
+    assert behavior_sha256(graded) == h
+
+
 # --- run selection and script --------------------------------------------------------------------
 
 def test_audit_runs_selects_only_fp16_greedy_logit_dev_runs(tmp_path):
@@ -298,17 +309,22 @@ def test_grader_is_frozen_after_the_audit():
     assert summarize(audit, meta) == frozen
 
 
-def test_the_behavior_hash_is_the_same_on_windows_and_unix(monkeypatch):
-    graded = pd.DataFrame({"audit_id": ["a000", "a001"], "extracted_answer": ["Paris", "Lyon"],
-                           "correct_strict": [0, 0], "correct_lenient": [1, 0], "match_type": ["lenient", ""]})
-    hashes = []
-    for ending in ("\n", "\r\n"):
-        # pandas ends csv lines with the platform's own line ending by default
-        monkeypatch.setattr(os, "linesep", ending)
-        hashes.append(behavior_sha256(graded))
-    assert hashes[0] == hashes[1]
-    # it still changes when one grade does
-    assert behavior_sha256(graded.assign(correct_lenient=[0, 0])) != hashes[0]
+# The hash the audit was first frozen with, computed on Windows where CSV lines end in \r\n.
+FROZEN_V2_WINDOWS_HASH = "d9ee91306d237aa0a773c27b5ce5866d4fcad05f552814ffced94245383e2ac7"
+
+
+@pytest.mark.skipif(not (ROOT / "data" / "audit_summary.json").exists(), reason="audit not summarized yet")
+def test_refreshed_hash_records_the_grading_the_audit_was_frozen_with():
+    """The v2 hash was refreshed only to drop the platform line ending. The current grading, written with
+    Windows line endings, must still give the original hash, so the refresh hid no change in behavior."""
+    import hashlib
+
+    if GRADER_VERSION != "v2":
+        pytest.skip("a new grader version comes with a new audit and a new frozen hash")
+    audit = pd.read_csv(ROOT / "data" / "audit.csv", keep_default_na=False)
+    cols = ["audit_id", "extracted_answer", "correct_strict", "correct_lenient", "match_type"]
+    text = regrade(audit).sort_values("audit_id")[cols].astype(str).to_csv(index=False, lineterminator="\r\n")
+    assert hashlib.sha256(text.encode()).hexdigest() == FROZEN_V2_WINDOWS_HASH
 
 
 @pytest.mark.skipif(not (ROOT / "data" / "audit_second_pass.csv").exists(), reason="no second pass")

@@ -1,4 +1,5 @@
 # Auto detect text files and perform LF normalization
-* text=auto
-# runs record the sha256 of these files, so windows must not change their line endings
-data/*.csv text eol=lf
+# eol=lf checks text files out with LF on every platform, Windows included. Run manifests,
+# lens metas and the main table record the sha256 of data/splits.csv as committed, so a CRLF
+# checkout would fail those checks and record different hashes in new runs.
+* text=auto eol=lf

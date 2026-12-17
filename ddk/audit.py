@@ -140,9 +140,12 @@ def regrade(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def behavior_sha256(graded: pd.DataFrame) -> str:
-    """Hash of what the grader does on the audit rows."""
+    """Hash of what the grader does on the audit rows.
+
+    Lines end in \\n on every platform. pandas otherwise ends them with os.linesep, so the same
+    grades would hash differently on Windows.
+    """
     cols = ["audit_id", "extracted_answer", "correct_strict", "correct_lenient", "match_type"]
-    # a fixed line ending, or windows and linux would hash the same grades differently
     text = graded.sort_values("audit_id")[cols].astype(str).to_csv(index=False, lineterminator="\n")
     return hashlib.sha256(text.encode()).hexdigest()
 
