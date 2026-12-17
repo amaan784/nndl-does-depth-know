@@ -206,7 +206,8 @@ def test_audit_passes_over_different_rows_are_refused(root):
 
 # --- collect -----------------------------------------------------------------
 
-def _fake_run(outputs: Path, run_id: str, ids: list[str], splits_csv: Path, **manifest_overrides) -> Path:
+def _fake_run(outputs: Path, run_id: str, ids: list[str], splits_csv: Path, aligned: bool = True,
+              answer_overrides: dict | None = None, **manifest_overrides) -> Path:
     run = outputs / "outputs" / run_id
     run.mkdir(parents=True)
     model = "Qwen/Qwen2.5-1.5B-Instruct"
@@ -220,12 +221,12 @@ def _fake_run(outputs: Path, run_id: str, ids: list[str], splits_csv: Path, **ma
         "splits_file_sha256": hashlib.sha256(splits_csv.read_bytes()).hexdigest(),
         "sessions": [{"accelerator": "NVIDIA L4", "device": "cuda"}],
         "versions": {"torch": "2.9.1", "transformers": "5.26.0"},
-        "grader_version": "v2", "prompt_version": "v1",
+        "grader_version": "v2", "prompt_version": "v1", "git_dirty": False,
     }
     manifest.update(manifest_overrides)
     (run / "manifest.json").write_text(json.dumps(manifest))
     (run / "alignment_check.json").write_text(json.dumps(
-        {"lens_vs_model_max_abs_logit_diff": 0.0156, "max_gen_logprob_diff": 0.05}))
+        {"lens_vs_model_max_abs_logit_diff": 0.0156, "max_gen_logprob_diff": 0.05, "passed": aligned}))
     # answers: 3 tokens after a 2-token "Answer:" prefix with a leading article, 1 token, and an empty answer
     answers = pd.DataFrame({
         "question_id": ids,
@@ -236,6 +237,8 @@ def _fake_run(outputs: Path, run_id: str, ids: list[str], splits_csv: Path, **ma
         "correct_lenient": [1, 1, 0][: len(ids)],
         "trace_status": ["ok", "ok", "empty_answer"][: len(ids)],
     })
+    for key in ("run_id", "model_revision", "precision"):
+        answers[key] = (answer_overrides or {}).get(key, manifest[key])
     answers.to_parquet(run / "answers.parquet", index=False)
     return run
 
@@ -280,6 +283,11 @@ def test_summarize_run(tiny):
     (["q1", "q2", "q3"], {"decoding": {"max_new_tokens": 64, "do_sample": False}}, "max_new_tokens"),
     (["q1", "q2", "q3"], {"versions": {"torch": "2.9.1"}}, "transformers"),
     (["q1", "q2", "q3"], {"sessions": []}, "accelerator"),
+    (["q1", "q2", "q3"], {"git_dirty": True}, "uncommitted code"),
+    (["q1", "q2", "q3"], {"aligned": False}, "alignment check did not pass"),
+    (["q1", "q2", "q3"], {"answer_overrides": {"model_revision": "f" * 40}}, "answers.parquet has model_revision"),
+    (["q1", "q2", "q3"], {"answer_overrides": {"run_id": "smollm2-1.7b_fp16_fit"}}, "answers.parquet has run_id"),
+    (["q1", "q2", "q3"], {"answer_overrides": {"precision": "int4"}}, "answers.parquet has precision"),
 ])
 def test_summarize_run_refuses_a_run_that_does_not_match(tiny, ids, overrides, message):
     tmp, splits, configs = tiny
@@ -425,6 +433,16 @@ SUMMARY = "results/fp16_runs/run_summary.csv"
                          lambda f: f.loc.__setitem__((0, "n_correct"), 976)), "precision table"),
     (lambda r: _edit_csv(r / "results/precision/precision_full.csv",
                          lambda f: f.loc.__setitem__((0, "auroc"), 0.8353)), "fp16 AUROC differs from the main table"),
+    (lambda r: (r / "results/main_table/main_table_meta.json").unlink(), "no main_table_meta.json"),
+    (lambda r: _edit_csv(r / "results/main_table/main_table.csv",
+                         lambda f: f.loc.__setitem__((f["method"] == "confidence", "auroc"), 0.81)),
+     "qwen confidence auroc differs from its meta"),
+    (lambda r: _edit_csv(r / "results/main_table/main_table.csv",
+                         lambda f: f.loc.__setitem__((f["model"] == "qwen", "selected_feature_set"), "d")),
+     "qwen feature_set differs from its meta"),
+    (lambda r: _edit_json(r / "results/precision/precision_meta.json",
+                          lambda d: d["source_file_sha256"].__setitem__("frozen/qwen25-1.5b/frozen_config.yaml", "0" * 64)),
+     "different frozen detectors"),
 ])
 def test_disagreeing_sources_are_refused(full_root, change, message):
     change(full_root)
@@ -494,6 +512,7 @@ def _fake_outputs(tmp: Path) -> Path:
                         model_revision=model["revision"], tokenizer_revision=model["revision"], n_questions=len(ids))
         n = len(ids)
         pd.DataFrame({
+            "run_id": run_id, "model_revision": model["revision"], "precision": "fp16",
             "question_id": ids,
             "answer_token_start": [0] * n,
             "answer_token_end": [2] * n,

@@ -156,6 +156,15 @@ def test_committed_subset_is_the_first_500_test_questions():
     assert saved["question_id"].tolist() == test_ids[:500]
 
 
+def test_a_redraw_gives_the_committed_bytes_on_every_platform(tmp_path, monkeypatch):
+    # runs record the file's hash, so windows must not write its own line endings
+    out = tmp_path / "subset.csv"
+    argv = ["pick_semantic_subset.py", "--splits", str(ROOT / "data" / "splits.csv"), "--out", str(out)]
+    monkeypatch.setattr(sys, "argv", argv)
+    runpy.run_path(str(ROOT / "scripts" / "pick_semantic_subset.py"), run_name="__main__")
+    assert out.read_bytes() == (ROOT / "data" / "semantic_subset.csv").read_bytes()
+
+
 def test_script_refuses_to_redraw_without_force(tmp_path, monkeypatch):
     out = tmp_path / "subset.csv"
     out.write_text("question_id\n")
