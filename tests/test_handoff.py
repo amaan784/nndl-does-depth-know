@@ -295,3 +295,24 @@ def test_script_names_a_missing_or_empty_root(tmp_path, monkeypatch, capsys):
     assert "'{OUT}' is not a directory" in capsys.readouterr().err
     assert _main(monkeypatch, "--root", str(tmp_path)) == 2
     assert f"no run directories under {str(tmp_path)!r}" in capsys.readouterr().err
+
+
+def test_a_natural_questions_run_is_checked_against_its_own_list(tmp_path, tiny_lm):
+    from ddk.data import nq_open
+
+    data = DataConfig(dataset=nq_open.DATASET, subset="nq_open", split="test",
+                      splits_file=str(ROOT / "data" / "nq_open.csv"))
+    cfg = RunConfig(run_id="nq", model=ModelConfig(name="tiny"), data=data,
+                    decoding=DecodingConfig(max_new_tokens=4), output_dir=str(tmp_path), batch_size=4, checkpoint_every=4)
+    records = []
+    for number in range(4):
+        records.append({"question_id": f"nq_{number:04d}", "question": f"question {number}", "aliases": ["Paris"]})
+    run(cfg, tiny_lm, records, lens=LogitLens(tiny_lm.model), log=lambda s: None)
+    man = json.loads((tmp_path / "nq" / "manifest.json").read_text())
+    assert (man["dataset"], man["dataset_revision"]) == (nq_open.DATASET, nq_open.DATASET_REVISION)
+    report = check_run(tmp_path / "nq", tiny_lm.tokenizer, splits_file=SPLITS)
+    assert report["passed"], [c for c in report["checks"] if not c["passed"]]
+
+    # the same files labelled as a TriviaQA run no longer match their question list
+    _manifest(tmp_path / "nq", lambda m: m.update(dataset="mandarjoshi/trivia_qa"))
+    assert "coverage" in _failed(check_run(tmp_path / "nq", tiny_lm.tokenizer, splits_file=SPLITS))

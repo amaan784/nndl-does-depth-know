@@ -4,7 +4,7 @@
 
 - Adit's runs: tuned lenses, pilot, fit and val, the sampling and quantized modes, the handoff check and the audit sample.
 - Amaan's analysis: pilot gate, features, freeze, held-out runs, semantic entropy and the main table.
-- The precision runs and scores Rahul starts from.
+- Rahul's precision runs and scores, and the transfer to Natural Questions.
 
 The stages and their commands live in `ddk/stages.py`. Each step is the same `python scripts/...` command the plans give, run from the repo root.
 
@@ -20,13 +20,13 @@ The first `modal run` builds the worker image, and later runs reuse it. The imag
 - Python 3.12, torch 2.9.1, the pinned `requirements.txt` and bitsandbytes 0.50.2
 - both models at their pinned revisions
 - `microsoft/deberta-large-mnli`
-- both TriviaQA splits
+- both TriviaQA splits, and the Natural Questions Open validation split
 
 ## How a run works
 
 - **Code.** Workers clone the commit that `--ref` names (default `main`), as the Colab notebook does. Push a branch before you run it. Every run records that commit.
 - **GPU.** Every GPU step runs on an L4 (`GPU` in `modal_app.py`). fp16 outputs depend on the device type, so keep one GPU type for all main runs. The int8 and int4 alignment bounds were measured on a Colab T4, so run `gpu-check` before the quantized runs to check them on the L4.
-- **No hub calls.** Workers run with `HF_HUB_OFFLINE=1`, since the weights and data are in the image. Only semantic entropy goes online, to look up the NLI model's commit. Hub kernels are off (`use_kernels=False` in both model loaders, and `USE_HUB_KERNELS=0`). transformers 5.26 would otherwise swap unpinned layer code from the Hub into every CUDA model at load time, on Colab too.
+- **No hub calls.** Workers run with `HF_HUB_OFFLINE=1`, since the weights and data are in the image. Only semantic entropy and the slow tests go online, to look up the NLI model's commit. Hub kernels are off (`use_kernels=False` in both model loaders, and `USE_HUB_KERNELS=0`). transformers 5.26 would otherwise swap unpinned layer code from the Hub into every CUDA model at load time, on Colab too.
 - **Lanes.** A stage runs its lanes side by side, one container each. The steps of a lane run one after another.
 - **Detached runs.** A conductor container starts the lanes and waits for them. So `modal run --detach` keeps going after the laptop disconnects. The conductor plans the stages from the pushed commit, so local edits never change what runs. Before you run a group again, check `modal app list` and stop any earlier app still running it, since two apps would write the same run folders.
 - **Saving and resuming.** Lanes commit the volume every 5 minutes and after each step. A run that stops resumes from its last checkpoint when its stage runs again, and a lost container is retried twice.
@@ -47,6 +47,7 @@ Outputs go to the Modal volume `ddk-outputs`, mounted at `/vol` in every worker:
 | `semantic/qwen25-1.5b` | semantic entropy on the 500 subset questions |
 | `main_table/` | the held-out main table, figure and scores |
 | `audit/audit.csv` | the 100 failures to label |
+| `transfer/` | `transfer.csv` and `transfer_meta.json`, with the Natural Questions table in `transfer/nq_open` |
 
 ## Stages, in order
 
@@ -59,6 +60,7 @@ python -m ddk.stages pilot,pilot-gate     # or all
 | Stage | GPU | What it runs | Plan |
 |---|---|---|---|
 | `check` | no | the fast test suite in the worker image | |
+| `slow-check` | yes | the `slow` tests, which load both models, the NLI model and the datasets | |
 | `smoke` | yes | 10 Qwen pilot questions, into `smoke/` | Adit |
 | `lens` | yes | one tuned lens per model | Adit |
 | `gpu-check` | yes | `tests/test_modes_gpu.py` with the Qwen lens | Adit |
@@ -76,6 +78,10 @@ python -m ddk.stages pilot,pilot-gate     # or all
 | `semantic` | yes | semantic entropy on the subset | Amaan |
 | `main-table` | no | the held-out main table | Amaan |
 | `precision-scores` | no | the frozen Qwen detector's scores on the fp16, 8-bit and 4-bit test runs | Rahul |
+| `transfer` | yes | Natural Questions runs for both models and lenses, one lane per run | Rahul |
+| `transfer-check` | yes | `check_handoff.py` on the four Natural Questions runs | Rahul |
+| `transfer-features` | no | Natural Questions features for both lenses | Rahul |
+| `transfer-table` | no | the Natural Questions table and its comparison with the main table | Rahul |
 
 Run them in groups, each after the last has passed:
 
@@ -84,6 +90,7 @@ modal run --detach modal_app.py --stage check,smoke,lens,gpu-check,pilot,pilot-g
 modal run --detach modal_app.py --stage dev,modes,handoff,audit,features
 modal run --detach modal_app.py --stage freeze,heldout,test-features,semantic,main-table
 modal run --detach modal_app.py --stage precision,precision-scores
+modal run --detach modal_app.py --stage transfer,transfer-check,transfer-features,transfer-table
 ```
 
 - Read the pilot report before the second group. A weak pilot result is still a valid result.
@@ -92,7 +99,7 @@ modal run --detach modal_app.py --stage precision,precision-scores
 
 ## Measured times
 
-From the full run on December 9, 2026, at commit 8c374ff, one L4 per lane. Each time includes loading the model. A stage takes as long as its longest lane.
+From the full run on December 9, 2026, at commit 8c374ff, and the transfer run on December 16, 2026, at commit 1f2bce5, one L4 per lane. Each time includes loading the model. A stage takes as long as its longest lane.
 
 | Stage | Step | Minutes |
 |---|---|---|
@@ -109,6 +116,9 @@ From the full run on December 9, 2026, at commit 8c374ff, one L4 per lane. Each 
 | `heldout` | 10 samples on the first 500 test questions, no cache | 1.5 |
 | `precision` | one 3,000-question run, 8-bit and 4-bit | 21.9, 16.7 to 17.0 |
 | `semantic` | NLI clustering on the 500-question subset | 8.1 |
+| `transfer` | one 3,606-question Natural Questions run, Qwen and SmolLM2 | 15.9 to 18.3, 10.6 to 11.3 |
+| `transfer-check` | the handoff check on one model's two runs | 0.5 to 0.6 |
+| `transfer-table` | the comparison with 1,000 bootstrap draws | 0.6 to 0.8 |
 | CPU stages | each features, freeze, score, audit or main table step | 0.4 or less |
 
 The 10-sample runs each have their own lane, so `modes` takes about 45 minutes. In one lane they took over three hours.
@@ -126,6 +136,25 @@ modal volume get ddk-outputs audit/audit_sample.json data/audit_sample.json
 
 Copy what the paper needs to Drive, so large outputs stay out of git. Label the audit file, then run `python scripts/audit.py summarize` locally and commit `data/audit.csv`, `data/audit_sample.json` and `data/audit_summary.json`. `summarize` needs `audit_sample.json` next to the CSV.
 
-## Not covered
+## Transfer to Natural Questions
 
-Rahul's transfer to Natural Questions Open, the matched-answer precision tables and the error analysis have no code yet. The `precision` and `precision-scores` stages make the runs and scores they start from.
+The detectors frozen on TriviaQA score Natural Questions Open with no refitting, no new selection and the same tuned lenses.
+
+- **Questions.** `data/nq_open.csv` lists 3,606 of the 3,610 validation questions at a pinned revision. `scripts/make_nq_questions.py` builds it. The rule was fixed before any model ran: leave out questions whose accepted answers are all empty after normalization (2), and questions that are also in `data/splits.csv` (2, one val and one lens prompt). `data/nq_open_meta.json` names all four. The dataset has no IDs, so `nq_0012` is row 12.
+- **Runs.** `configs/*_fp16_nq.yaml` differ from the test configs only in the questions and the run ID. Manifests record the dataset and its revision, and `check_handoff.py` checks these runs against `data/nq_open.csv`.
+- **Tables.** `main_table.py --splits data/nq_open.csv` writes the same table as for TriviaQA, into `transfer/nq_open`. `transfer.py` then writes `transfer/transfer.csv`: AUROC on both sets, the change, and each method's gain over confidence, with 95% intervals. Each set's intervals are the ones in its own main table.
+- **Checks.** `transfer.py` refuses two tables that do not share the frozen file, model revision, lens checkpoint and precision, or that lack a listed question.
+- **Grading.** Natural Questions lists fewer accepted answers per question than TriviaQA, so more right answers are likely to fail the strict rule. The table repeats every row with the lenient label as a check. The failure audit covers TriviaQA only.
+
+The result, with the strict label and 95% intervals. The files are in `results/transfer/`.
+
+| Model | Accuracy, TriviaQA to NQ | Selected detector AUROC, TriviaQA to NQ | Change | Gain over confidence on NQ |
+|---|---|---|---|---|
+| Qwen | 32.5% to 10.5% | 0.835 to 0.817 | -0.018 (-0.042 to 0.008) | 0.041 (0.022 to 0.060) |
+| SmolLM2 | 29.6% to 10.0% | 0.813 to 0.786 | -0.027 (-0.056 to 0.003) | 0.026 (0.008 to 0.045) |
+
+The detectors still beat final confidence on questions from another source. The intervals of the change include zero but are wide, so they do not show that nothing was lost. With the lenient label the gains are 0.038 and 0.025. Qwen's change is then -0.026 (-0.052 to 0.000), right at the edge, so a small drop for Qwen is likely.
+
+## Run by hand
+
+The matched-answer precision tables and the error analysis have no stage. Run `scripts/evaluate_precision.py` and `scripts/error_analysis.py` on a downloaded copy of the outputs.

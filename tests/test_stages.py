@@ -1,5 +1,6 @@
 """the stage plan modal_app.py runs: commands, run ids, the freeze gate and the lane runner"""
 
+import dataclasses
 import importlib.util
 import json
 import os
@@ -13,11 +14,12 @@ import pytest
 
 from ddk import stages
 from ddk.config import load_config
+from ddk.data import nq_open
 from ddk.stages import Step
 
 ROOT = Path(__file__).resolve().parents[1]
-# a run or features folder of the test split, with or without a limit or the tuned lens
-TEST_RUN = re.compile(r"_test(_first\d+)?(_tuned)?(/|$)")
+# a run or features folder of either test set, with or without a limit or the tuned lens
+TEST_RUN = re.compile(r"_(test|nq)(_first\d+)?(_tuned)?(/|$)")
 
 
 def quiet(message):
@@ -110,7 +112,8 @@ def test_every_step_on_the_test_split_waits_for_both_freezes():
                 assert path in step.requires, step.argv
     # runs and handoff checks: heldout 5 and 3, precision 4 and 2
     # then test features 4, semantic 1, main table 1, precision scores 7
-    assert count == 27
+    # then natural questions: runs 4, handoff checks 2, features 4, table 1
+    assert count == 38
 
 
 def test_every_test_run_is_handoff_checked_in_its_own_lane():
@@ -128,6 +131,38 @@ def test_every_test_run_is_handoff_checked_in_its_own_lane():
             assert checked == made and len(made) > 0, stage.name
             for run_dir in made:
                 assert f"{run_dir}/manifest.json" in check.requires
+
+
+def test_transfer_runs_are_checked_before_their_features_are_read():
+    runs, checks, features, tables = stages.stages_named("transfer,transfer-check,transfer-features,transfer-table")
+    made = []
+    for lane in runs.lanes:
+        # the four runs go side by side
+        assert len(lane) == 1
+        made.extend(written_by(lane[0]))
+    checked = []
+    for lane in checks.lanes:
+        for index, arg in enumerate(lane[0].argv):
+            if arg == "--run-dir":
+                checked.append(lane[0].argv[index + 1])
+        assert "--recompute" in lane[0].argv
+    assert checked == made and len(made) == 4
+    table, comparison = tables.lanes[0]
+    assert value_after(table, "--splits") == "data/nq_open.csv" and (ROOT / "data" / "nq_open.csv").exists()
+    # the natural questions table never replaces the main table
+    assert value_after(table, "--out-dir") == value_after(comparison, "--nq") == "/vol/transfer/nq_open"
+    assert value_after(comparison, "--trivia") == stages.MAIN_TABLE != value_after(comparison, "--out-dir")
+    assert f"{stages.MAIN_TABLE}/main_table_meta.json" in comparison.requires
+
+
+def test_transfer_configs_change_only_the_questions():
+    for model in stages.MODELS:
+        trivia = load_config(ROOT / "configs" / f"{model.config}_fp16_test.yaml")
+        transfer = load_config(ROOT / "configs" / f"{stages.transfer_config(model)}.yaml")
+        assert transfer.run_id == f"{model.key}_fp16_nq"
+        assert (transfer.data.dataset, transfer.data.split) == (nq_open.DATASET, "test")
+        # put the triviaqa questions and run id back and the two configs must be equal
+        assert dataclasses.replace(transfer, run_id=trivia.run_id, data=trivia.data) == trivia
 
 
 def test_gpu_check_finds_the_qwen_lens_where_the_gpu_test_looks():
@@ -188,8 +223,8 @@ def test_lens_is_trained_once_and_tuned_runs_wait_for_it():
             assert f"{value_after(step, '--lens')}/lens_meta.json" in step.requires
         if step.argv[0] == "scripts/train_lens.py":
             assert step.done_if == f"{value_after(step, '--out')}/lens_meta.json"
-    # pilot 2, dev 4, modes 3, heldout 2, precision 2
-    assert tuned_runs == 13
+    # pilot 2, dev 4, modes 3, heldout 2, precision 2, transfer 2
+    assert tuned_runs == 15
 
 
 def test_tuned_features_read_entropy_from_the_matching_logit_run():
@@ -199,8 +234,8 @@ def test_tuned_features_read_entropy_from_the_matching_logit_run():
             pairs += 1
             assert value_after(step, "--run-dir") == value_after(step, "--entropy-run-dir") + "_tuned"
             assert stages.manifest(Path(value_after(step, "--entropy-run-dir")).name) in step.requires
-    # pilot gate 2, features 4, test features 2, precision scores 2
-    assert pairs == 10
+    # pilot gate 2, features 4, test features 2, precision scores 2, transfer features 2
+    assert pairs == 12
 
 
 def test_lanes_of_a_stage_never_write_the_same_place():
@@ -212,10 +247,23 @@ def test_lanes_of_a_stage_never_write_the_same_place():
                     assert owner.setdefault(path, number) == number, (stage.name, path)
 
 
-def test_only_semantic_entropy_goes_online():
+def test_only_semantic_entropy_and_the_slow_tests_go_online():
     for stage, step in all_steps():
         online = ("HF_HUB_OFFLINE", "0") in step.env
-        assert online == (step.argv[0] == "scripts/semantic_entropy.py"), step.argv
+        assert online == (step.argv[0] == "scripts/semantic_entropy.py" or stage.name == "slow-check"), step.argv
+
+
+def test_the_test_stages_run_different_tests():
+    # the fast suite is pytest's default here, so the other two must name their marker
+    markers = {}
+    for name in ("check", "slow-check", "gpu-check"):
+        argv = stages.stages_named(name)[0].lanes[0][0].argv
+        marker = None
+        # the first -m runs pytest itself, a later one picks the tests
+        if "-m" in argv[2:]:
+            marker = argv[argv.index("-m", 2) + 1]
+        markers[name] = marker
+    assert markers == {"check": None, "slow-check": "slow", "gpu-check": "gpu"}
 
 
 def test_named_stages_come_back_once_in_plan_order():

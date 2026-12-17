@@ -82,7 +82,7 @@ def library_versions() -> dict:
 
 
 def manifest(cfg: RunConfig, lm_info: dict, batch_size: int, n_questions: int, start: dict) -> dict:
-    from ddk.data.splits import DATASET, DATASET_REVISION, SUBSET
+    from ddk.data.questions import dataset_fields
     from ddk.generate import generation_settings
 
     return {
@@ -107,9 +107,7 @@ def manifest(cfg: RunConfig, lm_info: dict, batch_size: int, n_questions: int, s
         "prompt_version": PROMPT_VERSION,
         "grader_version": GRADER_VERSION,
         "cache_schema_version": CACHE_SCHEMA_VERSION,
-        "dataset": DATASET,
-        "dataset_subset": SUBSET,
-        "dataset_revision": DATASET_REVISION,
+        **dataset_fields(cfg.data.dataset),
         "splits_file_sha256": sha256_file(cfg.data.splits_file),
         "versions": library_versions(),
         "platform": platform.platform(),

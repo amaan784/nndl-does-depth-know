@@ -11,6 +11,12 @@ pip install -r requirements.txt -e .
 pytest
 ```
 
+**Windows:** the runs record the sha256 of the CSVs in `data/`, so those files must keep their Unix line endings. `.gitattributes` does this for new clones. A clone made before that rule needs its copies written again, once. This drops any uncommitted change to them:
+```powershell
+Remove-Item data/*.csv
+git checkout -- data
+```
+
 **Colab (CUDA, required for 8-bit / 4-bit):** open `notebooks/colab.ipynb` in Colab (File > Open notebook > GitHub), or set up by hand:
 ```python
 !git clone https://github.com/amaan784/nndl-does-depth-know.git

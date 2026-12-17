@@ -42,6 +42,9 @@ NLI_MODEL = "microsoft/deberta-large-mnli"
 DATASET = "mandarjoshi/trivia_qa"
 SUBSET = "rc.nocontext"
 DATASET_REVISION = "0f7faf33a3908546c6fd5b73a660e0f8ff173c2f"
+NQ_DATASET = "google-research-datasets/nq_open"
+NQ_SUBSET = "nq_open"
+NQ_REVISION = "5dd9790a83002ad084ddeb7c420dc716852c6f28"
 SKIPPED_WEIGHTS = ["*.h5", "*.msgpack", "*.ot", "*.onnx", "onnx/*", "*.gguf", "*.tflite"]
 TORCH = "torch==2.9.1"
 BITSANDBYTES = "bitsandbytes==0.50.2"
@@ -59,6 +62,13 @@ def prefetch() -> None:
         load_dataset(DATASET, SUBSET, split=split, revision=DATASET_REVISION)
 
 
+def prefetch_transfer() -> None:
+    """download natural questions open, in its own layer so the weights are not fetched again"""
+    from datasets import load_dataset
+
+    load_dataset(NQ_DATASET, NQ_SUBSET, split="validation", revision=NQ_REVISION)
+
+
 image = (
     modal.Image.debian_slim(python_version="3.12")
     .apt_install("git")
@@ -67,6 +77,7 @@ image = (
     .pip_install(BITSANDBYTES)
     .env({"HF_HOME": "/hf", "PYTHONUNBUFFERED": "1", "TOKENIZERS_PARALLELISM": "false"})
     .run_function(prefetch)
+    .run_function(prefetch_transfer)
     # everything is in the image, so workers stay off the hub, its rate limits and its
     # kernels, which would swap unpinned code into the model layers
     .env({"HF_HUB_OFFLINE": "1", "USE_HUB_KERNELS": "0"})

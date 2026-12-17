@@ -236,3 +236,31 @@ def test_repo_text_files_are_lf_everywhere():
         assert out.stdout.decode().strip().endswith("eol: lf"), out.stdout
     index = _git(ROOT, "ls-files", "--eol").stdout.decode().splitlines()
     assert not [line for line in index if line.split()[0] in ("i/crlf", "i/mixed")]
+
+
+def csvs_with_crlf(root: Path) -> list[str]:
+    """Tracked data CSVs whose copy on disk has Windows line endings, which changes their sha256."""
+    bad = []
+    for name in tracked_files(root):
+        path = root / name
+        if name.startswith("data/") and name.endswith(".csv") and path.exists():
+            if b"\r\n" in path.read_bytes():
+                bad.append(name)
+    return bad
+
+
+def test_data_csvs_keep_unix_line_endings():
+    _require_git(ROOT)
+    bad = csvs_with_crlf(ROOT)
+    assert not bad, f"Windows line endings in {bad}, see the Windows note in README.md"
+
+
+def test_an_old_windows_checkout_is_caught(scratch_repo):
+    """The rule does not rewrite files that were checked out before it, so look at the copy on disk."""
+    (scratch_repo / "data").mkdir()
+    (scratch_repo / "data/splits.csv").write_bytes(b"question_id,split\n")
+    _git(scratch_repo, "add", "-f", "data/splits.csv").check_returncode()
+    assert csvs_with_crlf(scratch_repo) == []
+    (scratch_repo / "data/splits.csv").write_bytes(b"question_id,split\r\n")
+    (scratch_repo / "notes.csv").write_bytes(b"not a data file\r\n")
+    assert csvs_with_crlf(scratch_repo) == ["data/splits.csv"]

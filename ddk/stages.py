@@ -30,6 +30,9 @@ FROZEN = f"{VOLUME}/frozen"
 SEMANTIC = f"{VOLUME}/semantic"
 MAIN_TABLE = f"{VOLUME}/main_table"
 AUDIT = f"{VOLUME}/audit"
+TRANSFER = f"{VOLUME}/transfer"
+NQ_TABLE = f"{TRANSFER}/nq_open"
+NQ_QUESTIONS = "data/nq_open.csv"
 
 FREEZE_SEED = 0
 SEMANTIC_LIMIT = 500
@@ -217,6 +220,30 @@ def main_table_step() -> Step:
     return Step(tuple(argv), tuple(needed))
 
 
+def transfer_config(model: Model) -> str:
+    return f"{model.config}_fp16_nq"
+
+
+def nq_table_step() -> Step:
+    """the main table's own script, on the natural questions runs"""
+    frozen = frozen_configs()
+    argv = ["scripts/main_table.py"]
+    needed = list(frozen)
+    for model in MODELS:
+        run = run_id(transfer_config(model), tuned=True)
+        argv.extend(["--run", model.config, frozen_config(model), f"{FEATURES}/{run}"])
+        needed.append(features_meta(run))
+    argv.extend(["--splits", NQ_QUESTIONS, "--out-dir", NQ_TABLE])
+    return Step(tuple(argv), tuple(needed))
+
+
+def transfer_step() -> Step:
+    """both tables side by side, written after main_table.py has written each meta file"""
+    argv = ("scripts/transfer.py", "--trivia", MAIN_TABLE, "--nq", NQ_TABLE, "--out-dir", TRANSFER)
+    tables = (f"{MAIN_TABLE}/main_table_meta.json", f"{NQ_TABLE}/main_table_meta.json")
+    return Step(argv, frozen_configs() + tables)
+
+
 def semantic_parquet() -> str:
     return f"{SEMANTIC}/{QWEN.key}/semantic_entropy.parquet"
 
@@ -226,12 +253,15 @@ def semantic_meta() -> str:
     return f"{SEMANTIC}/{QWEN.key}/semantic_entropy_meta.json"
 
 
+def online() -> tuple:
+    """for a step that looks up the nli model's revision on the hub, its weights come from the image"""
+    return (("HF_HUB_OFFLINE", "0"),)
+
+
 def semantic_step() -> Step:
     run = semantic_run()
     argv = ("scripts/semantic_entropy.py", "--run-dir", f"{OUTPUTS}/{run}", "--out-dir", f"{SEMANTIC}/{QWEN.key}")
-    # the nli model's revision is looked up on the hub, its weights come from the image
-    online = (("HF_HUB_OFFLINE", "0"),)
-    return Step(argv, frozen_configs() + (manifest(run),), done_if=semantic_meta(), env=online)
+    return Step(argv, frozen_configs() + (manifest(run),), done_if=semantic_meta(), env=online())
 
 
 def per_model(make) -> tuple[tuple[Step, ...], ...]:
@@ -247,6 +277,8 @@ def build_stages() -> tuple[Stage, ...]:
     frozen = frozen_configs()
     stages = []
     stages.append(Stage("check", False, ((Step(("-m", "pytest", "-q")),),), "the fast test suite in the worker image"))
+    slow_tests = Step(("-m", "pytest", "-q", "-m", "slow"), env=online())
+    stages.append(Stage("slow-check", True, ((slow_tests,),), "the tests that load the real models and datasets"))
     smoke = run_step("qwen_fp16_pilot", limit=SMOKE_LIMIT, output_dir=SMOKE)
     stages.append(Stage("smoke", True, ((smoke,),), "a 10-question qwen run, kept apart from the real runs"))
     stages.append(Stage("lens", True, per_model(lambda model: [train_lens_step(model)]), "one tuned lens per model"))
@@ -277,6 +309,14 @@ def build_stages() -> tuple[Stage, ...]:
     stages.append(Stage("main-table", False, ((main_table_step(),),), "the held-out main table"))
     stages.append(Stage("precision-scores", False, precision_score_lanes(frozen),
                         "frozen qwen scores on the fp16, 8-bit and 4-bit test runs"))
+    stages.append(Stage("transfer", True, transfer_lanes(frozen), "natural questions runs for both models and lenses"))
+    stages.append(Stage("transfer-check", True, per_model(lambda model: [transfer_check_step(model, frozen)]),
+                        "the handoff check on the natural questions runs"))
+    stages.append(Stage("transfer-features", False,
+                        per_model(lambda model: features_pair(transfer_config(model), frozen)),
+                        "natural questions features for both lenses"))
+    stages.append(Stage("transfer-table", False, ((nq_table_step(), transfer_step()),),
+                        "the natural questions table and its comparison with the main table"))
     return tuple(stages)
 
 
@@ -347,6 +387,21 @@ def heldout_lanes(frozen: tuple[str, ...]) -> tuple[tuple[Step, ...], ...]:
 def precision_lanes(frozen: tuple[str, ...]) -> tuple[tuple[Step, ...], ...]:
     """the frozen detector reads tuned-lens features, so these runs use the fp16 tuned lens too"""
     return checked_pair("qwen_int8_test", frozen), checked_pair("qwen_int4_test", frozen)
+
+
+def transfer_lanes(frozen: tuple[str, ...]) -> tuple[tuple[Step, ...], ...]:
+    """one lane per run, since the logit and tuned runs do not need each other"""
+    lanes = []
+    for model in MODELS:
+        for step in run_pair(transfer_config(model), frozen):
+            lanes.append((step,))
+    return tuple(lanes)
+
+
+def transfer_check_step(model: Model, frozen: tuple[str, ...]) -> Step:
+    """a stage of its own, because the pair check needs both of a model's runs finished"""
+    config = transfer_config(model)
+    return handoff_step([run_id(config), run_id(config, tuned=True)], frozen)
 
 
 def precision_score_lanes(frozen: tuple[str, ...]) -> tuple[tuple[Step, ...], ...]:

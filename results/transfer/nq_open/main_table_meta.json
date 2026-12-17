@@ -1,0 +1,423 @@
+{
+  "runs": {
+    "qwen": {
+      "frozen_config": "/vol/frozen/qwen25-1.5b/frozen_config.yaml",
+      "frozen_config_sha256": "0d3f82c0fa5f34eb541c7562fc3826110f8cee4d80abb628dc0852a613eb25cf",
+      "model_name": "Qwen/Qwen2.5-1.5B-Instruct",
+      "model_revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+      "seed": 0,
+      "variant": "aggregate",
+      "feature_set": "entropy_resid",
+      "frozen_git_commit": "8c374ff0ef6e7de8ad8c317bf6280aeb75ad3fb1",
+      "test_features": {
+        "run_id": "qwen25-1.5b_fp16_nq_tuned",
+        "model_name": "Qwen/Qwen2.5-1.5B-Instruct",
+        "model_revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+        "tokenizer_revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+        "precision": "fp16",
+        "split": "test",
+        "seed": 0,
+        "lens": "tuned",
+        "cache_schema_version": 1,
+        "num_layers": 28,
+        "dataset_revision": "5dd9790a83002ad084ddeb7c420dc716852c6f28",
+        "splits_file_sha256": "f958dd3d16f45428c982c98d2489ef52af6a3a0ecde41858cb902ef597d24d38",
+        "lens_sha256": "59216641211e9ebecaa801f3dd66e1e10879583fec721c860bdbb018fb9647a8"
+      },
+      "test_feature_schema": 2,
+      "test_features_git_commit": "1f2bce546a4c9f5337624f3756fd98f263d6bbe7"
+    },
+    "smollm2": {
+      "frozen_config": "/vol/frozen/smollm2-1.7b/frozen_config.yaml",
+      "frozen_config_sha256": "c1051449ea8a00927842f398164b547ffbb812797a9781c7fe6195613959124c",
+      "model_name": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+      "model_revision": "31b70e2e869a7173562077fd711b654946d38674",
+      "seed": 0,
+      "variant": "aggregate",
+      "feature_set": "scalars+entropy_resid",
+      "frozen_git_commit": "8c374ff0ef6e7de8ad8c317bf6280aeb75ad3fb1",
+      "test_features": {
+        "run_id": "smollm2-1.7b_fp16_nq_tuned",
+        "model_name": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+        "model_revision": "31b70e2e869a7173562077fd711b654946d38674",
+        "tokenizer_revision": "31b70e2e869a7173562077fd711b654946d38674",
+        "precision": "fp16",
+        "split": "test",
+        "seed": 0,
+        "lens": "tuned",
+        "cache_schema_version": 1,
+        "num_layers": 24,
+        "dataset_revision": "5dd9790a83002ad084ddeb7c420dc716852c6f28",
+        "splits_file_sha256": "f958dd3d16f45428c982c98d2489ef52af6a3a0ecde41858cb902ef597d24d38",
+        "lens_sha256": "1698336dcf76dec431ff88f3fc9aebe937b7f267b6bc1aa1f2f40d8ac735462b"
+      },
+      "test_feature_schema": 2,
+      "test_features_git_commit": "1f2bce546a4c9f5337624f3756fd98f263d6bbe7"
+    }
+  },
+  "counts": {
+    "qwen": {
+      "test_questions": 3606,
+      "evaluated": 3606,
+      "excluded": {},
+      "missing": 0
+    },
+    "smollm2": {
+      "test_questions": 3606,
+      "evaluated": 3606,
+      "excluded": {},
+      "missing": 0
+    }
+  },
+  "semantic_subset": {},
+  "bootstrap": {
+    "qwen": {
+      "seed": 0,
+      "replicates": 1000,
+      "used": 1000,
+      "skipped_single_class": 0,
+      "confidence": 0.95,
+      "estimates": [
+        {
+          "method": "confidence",
+          "n": 3606,
+          "point": 0.7761124551706956,
+          "low": 0.750606666737278,
+          "high": 0.8029085025885973
+        },
+        {
+          "method": "logprob",
+          "n": 3606,
+          "point": 0.7859175337490083,
+          "low": 0.7629548306596676,
+          "high": 0.8116395872418884
+        },
+        {
+          "method": "trajectory",
+          "n": 3606,
+          "point": 0.7858880300020324,
+          "low": 0.7624801025021767,
+          "high": 0.8090298564081887
+        },
+        {
+          "method": "entropy_attn",
+          "n": 3606,
+          "point": 0.6898967696675256,
+          "low": 0.6618383583879449,
+          "high": 0.7171212509286893
+        },
+        {
+          "method": "entropy_mlp",
+          "n": 3606,
+          "point": 0.6304885164860382,
+          "low": 0.6002888431331692,
+          "high": 0.6599325016800535
+        },
+        {
+          "method": "trilens",
+          "n": 3606,
+          "point": 0.8247723294191696,
+          "low": 0.802942352630147,
+          "high": 0.8462013326022343
+        },
+        {
+          "method": "d",
+          "n": 3606,
+          "point": 0.5753320810631839,
+          "low": 0.5477981614853125,
+          "high": 0.6048556690718433
+        },
+        {
+          "method": "f",
+          "n": 3606,
+          "point": 0.5245213017053165,
+          "low": 0.4945646196552031,
+          "high": 0.5551335918648589
+        },
+        {
+          "method": "r",
+          "n": 3606,
+          "point": 0.5383007808658367,
+          "low": 0.5066125487323954,
+          "high": 0.5693852505009164
+        },
+        {
+          "method": "scalars",
+          "n": 3606,
+          "point": 0.6368576378644533,
+          "low": 0.6057607601384377,
+          "high": 0.6659949552115676
+        },
+        {
+          "method": "scalars+entropy_resid",
+          "n": 3606,
+          "point": 0.8191993994348393,
+          "low": 0.798755193533795,
+          "high": 0.841045188703975
+        },
+        {
+          "method": "selected",
+          "n": 3606,
+          "point": 0.8172333025183087,
+          "low": 0.7960872849510797,
+          "high": 0.8392202547267391
+        }
+      ],
+      "differences": [
+        {
+          "method": "logprob",
+          "reference": "confidence",
+          "point": 0.009805078578312698,
+          "low": 0.004959465869975251,
+          "high": 0.014773290042391739
+        },
+        {
+          "method": "trajectory",
+          "reference": "confidence",
+          "point": 0.009775574831336842,
+          "low": -0.0033945067008537156,
+          "high": 0.02179089393796556
+        },
+        {
+          "method": "entropy_attn",
+          "reference": "confidence",
+          "point": -0.08621568550317005,
+          "low": -0.12528872283881692,
+          "high": -0.04929102541444719
+        },
+        {
+          "method": "entropy_mlp",
+          "reference": "confidence",
+          "point": -0.1456239386846574,
+          "low": -0.19037264188291655,
+          "high": -0.1037613186071469
+        },
+        {
+          "method": "trilens",
+          "reference": "confidence",
+          "point": 0.048659874248473955,
+          "low": 0.026529782727571737,
+          "high": 0.07056892801801805
+        },
+        {
+          "method": "d",
+          "reference": "confidence",
+          "point": -0.2007803741075117,
+          "low": -0.22693166434015555,
+          "high": -0.17393993183493092
+        },
+        {
+          "method": "f",
+          "reference": "confidence",
+          "point": -0.2515911534653791,
+          "low": -0.28778223743444037,
+          "high": -0.21710718201637969
+        },
+        {
+          "method": "r",
+          "reference": "confidence",
+          "point": -0.23781167430485894,
+          "low": -0.2866214315857916,
+          "high": -0.19369311177987353
+        },
+        {
+          "method": "scalars",
+          "reference": "confidence",
+          "point": -0.13925481730624234,
+          "low": -0.17537225619587252,
+          "high": -0.10493316123093226
+        },
+        {
+          "method": "scalars+entropy_resid",
+          "reference": "confidence",
+          "point": 0.04308694426414372,
+          "low": 0.023287926362482496,
+          "high": 0.06225127562107594
+        },
+        {
+          "method": "selected",
+          "reference": "confidence",
+          "point": 0.04112084734761312,
+          "low": 0.021800485309289897,
+          "high": 0.059696687698938176
+        }
+      ]
+    },
+    "smollm2": {
+      "seed": 0,
+      "replicates": 1000,
+      "used": 1000,
+      "skipped_single_class": 0,
+      "confidence": 0.95,
+      "estimates": [
+        {
+          "method": "confidence",
+          "n": 3606,
+          "point": 0.7593476043453009,
+          "low": 0.7298430844513067,
+          "high": 0.789371826181804
+        },
+        {
+          "method": "logprob",
+          "n": 3606,
+          "point": 0.7739606218896723,
+          "low": 0.7453099024402075,
+          "high": 0.8010343210421396
+        },
+        {
+          "method": "trajectory",
+          "n": 3606,
+          "point": 0.7555746766031297,
+          "low": 0.7252283627819059,
+          "high": 0.7836044677418675
+        },
+        {
+          "method": "entropy_resid",
+          "n": 3606,
+          "point": 0.7849328242139948,
+          "low": 0.7597739951905711,
+          "high": 0.8092303340427321
+        },
+        {
+          "method": "entropy_attn",
+          "n": 3606,
+          "point": 0.6657767658683009,
+          "low": 0.635683015450975,
+          "high": 0.6939275170676132
+        },
+        {
+          "method": "entropy_mlp",
+          "n": 3606,
+          "point": 0.644212399189138,
+          "low": 0.6160343843479148,
+          "high": 0.6732852045937463
+        },
+        {
+          "method": "trilens",
+          "n": 3606,
+          "point": 0.789359451578616,
+          "low": 0.7648577037987009,
+          "high": 0.814396347623722
+        },
+        {
+          "method": "d",
+          "n": 3606,
+          "point": 0.5857869230907811,
+          "low": 0.5537080140625411,
+          "high": 0.6158666548514368
+        },
+        {
+          "method": "f",
+          "n": 3606,
+          "point": 0.5594570690064881,
+          "low": 0.5269160103352043,
+          "high": 0.5905083293101097
+        },
+        {
+          "method": "r",
+          "n": 3606,
+          "point": 0.5254376656232065,
+          "low": 0.4929277796427939,
+          "high": 0.5586595908015699
+        },
+        {
+          "method": "scalars",
+          "n": 3606,
+          "point": 0.5977662689279069,
+          "low": 0.5658948905723873,
+          "high": 0.6292458653442278
+        },
+        {
+          "method": "selected",
+          "n": 3606,
+          "point": 0.7857229257261685,
+          "low": 0.7604117775789755,
+          "high": 0.8093642620195172
+        }
+      ],
+      "differences": [
+        {
+          "method": "logprob",
+          "reference": "confidence",
+          "point": 0.014613017544371387,
+          "low": 0.0077926390790584435,
+          "high": 0.0214958554967422
+        },
+        {
+          "method": "trajectory",
+          "reference": "confidence",
+          "point": -0.003772927742171195,
+          "low": -0.014026136408387587,
+          "high": 0.006426459615277118
+        },
+        {
+          "method": "entropy_resid",
+          "reference": "confidence",
+          "point": 0.025585219868693887,
+          "low": 0.007733191153740171,
+          "high": 0.043424026924198625
+        },
+        {
+          "method": "entropy_attn",
+          "reference": "confidence",
+          "point": -0.09357083847699998,
+          "low": -0.13217314918174627,
+          "high": -0.05587431184767153
+        },
+        {
+          "method": "entropy_mlp",
+          "reference": "confidence",
+          "point": -0.11513520515616293,
+          "low": -0.14904378031821058,
+          "high": -0.079638106313099
+        },
+        {
+          "method": "trilens",
+          "reference": "confidence",
+          "point": 0.03001184723331507,
+          "low": 0.008675283240089933,
+          "high": 0.049416242852164595
+        },
+        {
+          "method": "d",
+          "reference": "confidence",
+          "point": -0.17356068125451984,
+          "low": -0.20409912894986093,
+          "high": -0.14341829501810588
+        },
+        {
+          "method": "f",
+          "reference": "confidence",
+          "point": -0.19989053533881285,
+          "low": -0.23896774910532936,
+          "high": -0.16054206154705553
+        },
+        {
+          "method": "r",
+          "reference": "confidence",
+          "point": -0.23390993872209442,
+          "low": -0.2721080330295518,
+          "high": -0.19558887855906623
+        },
+        {
+          "method": "scalars",
+          "reference": "confidence",
+          "point": -0.16158133541739406,
+          "low": -0.1989972422441919,
+          "high": -0.1259590717957764
+        },
+        {
+          "method": "selected",
+          "reference": "confidence",
+          "point": 0.026375321380867622,
+          "low": 0.008383996621786988,
+          "high": 0.044505244587739835
+        }
+      ]
+    }
+  },
+  "splits_file_sha256": "f958dd3d16f45428c982c98d2489ef52af6a3a0ecde41858cb902ef597d24d38",
+  "reproduction": "rerunning on the same files gives the same n, auroc, gaps and aurc to 1e-9, and the same interval ends on the same numpy version, since the bootstrap seed and draws are frozen",
+  "git_commit": "e564124b3681ce3616e3c42302385e796e4749b9",
+  "git_dirty": false
+}

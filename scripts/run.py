@@ -15,7 +15,7 @@ import json
 import sys
 
 from ddk.config import load_config
-from ddk.data.triviaqa import load_records
+from ddk.data.questions import load_records
 from ddk.lens import LogitLens
 from ddk.models import load_model
 from ddk.runner import run
@@ -44,7 +44,7 @@ def main() -> None:
     cfg = load_config(args.config)
     if args.output_dir:
         cfg = dataclasses.replace(cfg, output_dir=args.output_dir)
-    records = load_records(cfg.data.split, cfg.data.splits_file)
+    records = load_records(cfg.data)
     if args.limit is not None:
         records = records[: args.limit]
     cfg = dataclasses.replace(cfg, run_id=run_id_for(cfg.run_id, args.limit, args.lens, args.no_cache))
