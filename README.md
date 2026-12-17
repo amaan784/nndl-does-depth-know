@@ -6,26 +6,31 @@ A language model builds its answer layer by layer. We read the prediction at eve
 
 ## Results
 
-AUROC for telling wrong answers from right ones, on questions the detector never saw. It was fitted, chosen and frozen on 2,000 other TriviaQA questions, and it goes to Natural Questions unchanged. The tuned lens used 5,000 more, none of them test questions.
+AUROC for telling wrong answers from right ones, on questions no method was fitted on. The depth detector was fitted, chosen and frozen on 2,000 other TriviaQA questions, and it goes to Natural Questions unchanged. The tuned lens used 5,000 more, none of them test questions.
 
 | Method | Qwen, TriviaQA | SmolLM2, TriviaQA | Qwen, Natural Questions | SmolLM2, Natural Questions |
 |---|---|---|---|---|
 | Final confidence | 0.804 | 0.792 | 0.776 | 0.759 |
 | Answer log probability | 0.817 | 0.802 | 0.786 | 0.774 |
-| Our detector | 0.835 | 0.813 | 0.817 | 0.786 |
-| Detector gain over final confidence | 0.031 (0.019 to 0.043) | 0.022 (0.008 to 0.035) | 0.041 (0.022 to 0.060) | 0.026 (0.008 to 0.045) |
+| Depth detector | 0.835 | 0.813 | 0.817 | 0.786 |
+| Output baseline (exploratory) | 0.846 | 0.829 | 0.828 | 0.809 |
+| Depth detector minus final confidence | 0.031 (0.019 to 0.043) | 0.022 (0.008 to 0.035) | 0.041 (0.022 to 0.060) | 0.026 (0.008 to 0.045) |
+| Depth detector minus output baseline | -0.011 (-0.017 to -0.005) | -0.016 (-0.025 to -0.006) | -0.011 (-0.020 to -0.001) | -0.023 (-0.038 to -0.009) |
 
 There are 3,000 TriviaQA test questions and 3,606 Natural Questions. Brackets are 95% bootstrap intervals over questions.
 
-- **Depth helps, a little.** The gain over final confidence is small but clear for both models and both datasets. Answer log probability is the stronger simple baseline. The gain over it is smaller, and for SmolLM2 it is not clear. The detector works mainly from the entropy of each layer's prediction. How early the answer settles, how often it changes and how long it is held are weak signals alone (AUROC 0.51 to 0.61).
-- **Semantic entropy does at least as well.** It needs ten more answers per question, so it was run for Qwen on 500 test questions. It scores 0.854 there, the detector 0.838 and final confidence 0.813. On those 500 questions the detector's gain over confidence is not clear (0.025, -0.003 to 0.055).
-- **4-bit.** On the 1,378 questions where fp16, 8-bit and 4-bit Qwen give the same answer, 4-bit lowers the detector's AUROC by 0.034. On all 3,000 it stays at 0.835. The second number does not show that the detector is unaffected, because the 4-bit model gets fewer questions right, and the right answers it loses are mostly ones the detector finds hard to tell from errors.
+- **The layers carry a signal, but we found no consistent gain over the final output.** The depth detector beats final confidence and answer log probability for both models and both datasets, though for SmolLM2 the gain over log probability is not clear. The output baseline beats the detector in all four columns. It is the same kind of logistic regression, fitted on the same 1,000 questions as the detector, but it sees only the last layer's entropy, final confidence, answer log probability and the number of answer tokens. Adding layer features to it does not reliably help: of 48 comparisons, 2 show a clear gain and 5 a clear loss.
+- **Most of the detector's gain over confidence looks like answer length.** Both models tend to be more confident in longer answers and get fewer of them right. Final confidence and the number of tokens together already score 0.834, 0.823, 0.833 and 0.809 in the four columns. Between answers with the same number of tokens, the detector does not beat final confidence in any column, and for SmolLM2 it is clearly worse.
+- **The output baseline came late.** We designed it and the length check after seeing the test results, so both are exploratory. The depth detector is the one we fixed in advance. How early the answer settles, how often it changes and how long it is held are weak signals alone (AUROC 0.51 to 0.61).
+- **Semantic entropy.** It needs ten more answers per question, so it was run for Qwen on 500 test questions. It scores 0.854 there, the output baseline 0.862, the depth detector 0.838 and final confidence 0.813. The gap between semantic entropy and the output baseline is not clear.
+- **4-bit.** On the 1,378 questions where fp16, 8-bit and 4-bit Qwen give the same answer, 4-bit lowers the detector's AUROC by 0.034 and the output baseline's by 0.032, so the drop is not special to the layers. On all 3,000 the detector stays at 0.835. The second number does not show that the detector is unaffected, because the 4-bit model gets fewer questions right, and the right answers it loses are mostly ones the detector finds hard to tell from errors.
 - **Grading.** An answer counts as right only if it equals an accepted answer once case, punctuation and articles are ignored. In an audit of 100 TriviaQA answers marked wrong, about one in ten was right in other words. Claude Opus 5.5 labeled the audit, and a person checked 22 of the rows.
 
 | Folder | What is in it |
 |---|---|
 | `results/main_table/` | every method on TriviaQA, with intervals |
 | `results/transfer/` | the same methods on Natural Questions, and the change from TriviaQA |
+| `results/output_baseline/` | the output baseline, layer features added to it, and the answer length check |
 | `results/precision/` | fp16, 8-bit and 4-bit Qwen, on matched and on all questions |
 | `results/error_analysis/` | answers marked wrong, by confidence, 20 cases with AI-written notes that no person has checked yet, and three example traces |
 | `results/lens/`, `results/fp16_runs/` | tuned lens checks and run manifests |
@@ -36,6 +41,7 @@ To rebuild the tables without a GPU, get the raw outputs (`ddk-outputs`, about 1
 python scripts/evaluate_precision.py --outputs-root /path/to/ddk-outputs --out-dir results/precision
 python scripts/error_analysis.py --outputs-root /path/to/ddk-outputs --out-dir results/error_analysis   # reads the Qwen tokenizer from Hugging Face
 python scripts/transfer.py --trivia /path/to/ddk-outputs/main_table --nq /path/to/ddk-outputs/transfer/nq_open --out-dir results/transfer
+python scripts/output_baseline.py --outputs-root /path/to/ddk-outputs --out-dir results/output_baseline
 python scripts/paper_numbers.py collect --outputs /path/to/ddk-outputs   # copies the main table, lens checks and run manifests
 python scripts/paper_numbers.py write                                    # one LaTeX macro per paper number
 ```
