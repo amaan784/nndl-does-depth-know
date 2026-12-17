@@ -15,6 +15,7 @@ from ddk.feature_run import FEATURE_SCHEMA_VERSION
 from ddk.features import VARIANTS
 from ddk.main_table import write_main_table
 from ddk.metrics import auroc
+from ddk.run import sha256_file
 from ddk.scorer import load_frozen
 from ddk.selection import select_and_freeze
 from ddk.transfer import compare_model, interval, model_scores, read_table, resampled_aurocs, write_transfer
@@ -222,3 +223,32 @@ def test_question_ids_come_from_each_datasets_own_file():
     # manifests without a dataset field are TriviaQA runs
     assert questions.question_file(None, trivia_file) == trivia_file
     assert len(questions.question_ids(None, trivia_file, "test")) == 3000
+
+
+def committed(name):
+    return ROOT / "results" / name
+
+
+def test_the_committed_table_agrees_with_both_committed_main_tables():
+    table = pd.read_csv(committed("transfer/transfer.csv"))
+    strict = table[table["label"] == "correct_strict"].set_index(["model", "method"])
+    columns = {"n": "n", "auroc": "auroc", "low": "auroc_low", "high": "auroc_high", "gain": "gap_to_reference",
+               "gain_low": "gap_low", "gain_high": "gap_high"}
+    for name, folder in (("trivia", "main_table"), ("nq", "transfer/nq_open")):
+        main = pd.read_csv(committed(folder) / "main_table.csv")
+        main = main[main["evaluated_on"] == "held-out"].set_index(["model", "method"])
+        assert sorted(main.index) == sorted(strict.index)
+        for ours, theirs in columns.items():
+            expected = main.loc[strict.index, theirs].to_numpy(dtype=float)
+            assert strict[f"{name}_{ours}"].to_numpy(dtype=float) == pytest.approx(expected, abs=1e-9, nan_ok=True)
+
+
+def test_the_committed_run_covers_every_question_with_the_frozen_detectors():
+    meta = json.loads(committed("transfer/transfer_meta.json").read_text(encoding="utf-8"))
+    listed = len(nq_open.load_question_file(ROOT / "data" / "nq_open.csv"))
+    trivia = json.loads(committed("main_table/main_table_meta.json").read_text(encoding="utf-8"))
+    for model, detector in meta["detectors"].items():
+        assert meta["counts"]["nq"][model] == {"test_questions": listed, "evaluated": listed, "excluded": {}, "missing": 0}
+        assert detector["frozen_config_sha256"] == trivia["runs"][model]["frozen_config_sha256"]
+        assert detector["nq_run"]["splits_file_sha256"] == sha256_file(ROOT / "data" / "nq_open.csv")
+    assert not meta["git_dirty"]

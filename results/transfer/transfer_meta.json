@@ -1,0 +1,106 @@
+{
+  "question_sets": {
+    "trivia": "mandarjoshi/trivia_qa",
+    "nq": "google-research-datasets/nq_open"
+  },
+  "detectors": {
+    "qwen": {
+      "frozen_config_sha256": "0d3f82c0fa5f34eb541c7562fc3826110f8cee4d80abb628dc0852a613eb25cf",
+      "model_name": "Qwen/Qwen2.5-1.5B-Instruct",
+      "model_revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+      "variant": "aggregate",
+      "feature_set": "entropy_resid",
+      "lens": "tuned",
+      "lens_sha256": "59216641211e9ebecaa801f3dd66e1e10879583fec721c860bdbb018fb9647a8",
+      "precision": "fp16",
+      "cache_schema_version": 1,
+      "trivia_run": {
+        "run_id": "qwen25-1.5b_fp16_test_tuned",
+        "dataset_revision": "0f7faf33a3908546c6fd5b73a660e0f8ff173c2f",
+        "splits_file_sha256": "8289957a9b17de79bc650af4ccefb7d40a3d429dfa0e2b65da7293aab5362b4c"
+      },
+      "nq_run": {
+        "run_id": "qwen25-1.5b_fp16_nq_tuned",
+        "dataset_revision": "5dd9790a83002ad084ddeb7c420dc716852c6f28",
+        "splits_file_sha256": "f958dd3d16f45428c982c98d2489ef52af6a3a0ecde41858cb902ef597d24d38"
+      }
+    },
+    "smollm2": {
+      "frozen_config_sha256": "c1051449ea8a00927842f398164b547ffbb812797a9781c7fe6195613959124c",
+      "model_name": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+      "model_revision": "31b70e2e869a7173562077fd711b654946d38674",
+      "variant": "aggregate",
+      "feature_set": "scalars+entropy_resid",
+      "lens": "tuned",
+      "lens_sha256": "1698336dcf76dec431ff88f3fc9aebe937b7f267b6bc1aa1f2f40d8ac735462b",
+      "precision": "fp16",
+      "cache_schema_version": 1,
+      "trivia_run": {
+        "run_id": "smollm2-1.7b_fp16_test_tuned",
+        "dataset_revision": "0f7faf33a3908546c6fd5b73a660e0f8ff173c2f",
+        "splits_file_sha256": "8289957a9b17de79bc650af4ccefb7d40a3d429dfa0e2b65da7293aab5362b4c"
+      },
+      "nq_run": {
+        "run_id": "smollm2-1.7b_fp16_nq_tuned",
+        "dataset_revision": "5dd9790a83002ad084ddeb7c420dc716852c6f28",
+        "splits_file_sha256": "f958dd3d16f45428c982c98d2489ef52af6a3a0ecde41858cb902ef597d24d38"
+      }
+    }
+  },
+  "counts": {
+    "trivia": {
+      "qwen": {
+        "test_questions": 3000,
+        "evaluated": 3000,
+        "excluded": {},
+        "missing": 0
+      },
+      "smollm2": {
+        "test_questions": 3000,
+        "evaluated": 3000,
+        "excluded": {},
+        "missing": 0
+      }
+    },
+    "nq": {
+      "qwen": {
+        "test_questions": 3606,
+        "evaluated": 3606,
+        "excluded": {},
+        "missing": 0
+      },
+      "smollm2": {
+        "test_questions": 3606,
+        "evaluated": 3606,
+        "excluded": {},
+        "missing": 0
+      }
+    }
+  },
+  "labels": [
+    "correct_strict",
+    "correct_lenient"
+  ],
+  "reference": "confidence",
+  "bootstrap": {
+    "replicates": 1000,
+    "confidence": 0.95,
+    "seeds": {
+      "qwen": 0,
+      "smollm2": 0
+    },
+    "rule": "each set uses the main table's own draws, so its intervals equal that table's. within a set every method sees the same draw, so a gain over confidence is paired. the sets share no questions, so a change pairs each TriviaQA draw with the next Natural Questions draw"
+  },
+  "source_file_sha256": {
+    "triviaqa": {
+      "heldout_scores.parquet": "2babb58c58e428bff98f9a34460231d10feae582ae1b1083d23c4a9ac6bb55ce",
+      "main_table_meta.json": "a4196330013479d4edf99c8848408a5d47e32e4b6f59e6920ac85c87d4cfd8f7"
+    },
+    "nq_open": {
+      "heldout_scores.parquet": "055411ff234c8bc0c265a3e6fb983be84c682f2d7ebb9c1d3d632cf284c6afb9",
+      "main_table_meta.json": "67ebc73cd32f23b1710587a14e85afe601fa437906675787d69783fdd126418c"
+    }
+  },
+  "git_commit": "e564124b3681ce3616e3c42302385e796e4749b9",
+  "git_dirty": false
+}

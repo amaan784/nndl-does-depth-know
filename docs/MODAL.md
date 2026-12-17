@@ -98,7 +98,7 @@ modal run --detach modal_app.py --stage transfer,transfer-check,transfer-feature
 
 ## Measured times
 
-From the full run on December 9, 2026, at commit 8c374ff, one L4 per lane. Each time includes loading the model. A stage takes as long as its longest lane.
+From the full run on December 9, 2026, at commit 8c374ff, and the transfer run on December 16, 2026, at commit 1f2bce5, one L4 per lane. Each time includes loading the model. A stage takes as long as its longest lane.
 
 | Stage | Step | Minutes |
 |---|---|---|
@@ -115,6 +115,9 @@ From the full run on December 9, 2026, at commit 8c374ff, one L4 per lane. Each 
 | `heldout` | 10 samples on the first 500 test questions, no cache | 1.5 |
 | `precision` | one 3,000-question run, 8-bit and 4-bit | 21.9, 16.7 to 17.0 |
 | `semantic` | NLI clustering on the 500-question subset | 8.1 |
+| `transfer` | one 3,606-question Natural Questions run, Qwen and SmolLM2 | 15.9 to 18.3, 10.6 to 11.3 |
+| `transfer-check` | the handoff check on one model's two runs | 0.5 to 0.6 |
+| `transfer-table` | the comparison with 1,000 bootstrap draws | 0.6 to 0.8 |
 | CPU stages | each features, freeze, score, audit or main table step | 0.4 or less |
 
 The 10-sample runs each have their own lane, so `modes` takes about 45 minutes. In one lane they took over three hours.
@@ -141,6 +144,15 @@ The detectors frozen on TriviaQA score Natural Questions Open with no refitting,
 - **Tables.** `main_table.py --splits data/nq_open.csv` writes the same table as for TriviaQA, into `transfer/nq_open`. `transfer.py` then writes `transfer/transfer.csv`: AUROC on both sets, the change, and each method's gain over confidence, with 95% intervals. Each set's intervals are the ones in its own main table.
 - **Checks.** `transfer.py` refuses two tables that do not share the frozen file, model revision, lens checkpoint and precision, or that lack a listed question.
 - **Grading.** Natural Questions lists fewer accepted answers per question than TriviaQA, so more right answers are likely to fail the strict rule. The table repeats every row with the lenient label as a check. The failure audit covers TriviaQA only.
+
+The result, with the strict label and 95% intervals. The files are in `results/transfer/`.
+
+| Model | Accuracy, TriviaQA to NQ | Selected detector AUROC, TriviaQA to NQ | Change | Gain over confidence on NQ |
+|---|---|---|---|---|
+| Qwen | 32.5% to 10.5% | 0.835 to 0.817 | -0.018 (-0.042 to 0.008) | 0.041 (0.022 to 0.060) |
+| SmolLM2 | 29.6% to 10.0% | 0.813 to 0.786 | -0.027 (-0.056 to 0.003) | 0.026 (0.008 to 0.045) |
+
+The detectors still beat final confidence on questions from another source. The intervals of the change include zero but are wide, so they do not show that nothing was lost. The lenient label gives the same picture: the gains are 0.038 and 0.025.
 
 ## Run by hand
 
