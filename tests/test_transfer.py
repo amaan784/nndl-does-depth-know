@@ -52,10 +52,11 @@ def two_tables(tmp_path):
     select_and_freeze(fit_dir, val_dir, tmp_path / "frozen", seed=4)
     frozen = tmp_path / "frozen" / "frozen_config.yaml"
     listed = write_questions(tmp_path / "questions.csv")
+    nq_listed = write_questions(tmp_path / "nq_questions.csv", count=140)
     trivia_features = write_features(tmp_path / "trivia_test", "test", 3, trivia)
     nq_features = write_features(tmp_path / "nq_test", "test", 5, nq_open.DATASET_REVISION, count=140)
     write_main_table({"tiny": (frozen, trivia_features)}, tmp_path / "trivia", replicates=20, splits_csv=listed)
-    write_main_table({"tiny": (frozen, nq_features)}, tmp_path / "nq", replicates=20, splits_csv=listed)
+    write_main_table({"tiny": (frozen, nq_features)}, tmp_path / "nq", replicates=20, splits_csv=nq_listed)
     return tmp_path
 
 
@@ -78,6 +79,38 @@ def test_the_table_holds_each_sets_own_auroc_and_their_difference(two_tables):
     assert selected["change_low"] <= selected["change"] <= selected["change_high"]
     # confidence has no gain over itself
     assert np.isnan(strict.loc["confidence", "nq_gain"])
+
+
+def test_each_sets_intervals_equal_its_main_table(two_tables):
+    # the fixture's tables were written with 20 replicates
+    table = write_transfer(two_tables / "trivia", two_tables / "nq", two_tables / "out", replicates=20)
+    strict = table[table["label"] == "correct_strict"].set_index("method")
+    for name in ("trivia", "nq"):
+        main = pd.read_csv(two_tables / name / "main_table.csv").set_index("method")
+        for method in main.index:
+            for ours, theirs in (("low", "auroc_low"), ("high", "auroc_high"), ("gain_low", "gap_low"),
+                                 ("gain_high", "gap_high")):
+                expected = main.loc[method, theirs]
+                assert strict.loc[method, f"{name}_{ours}"] == pytest.approx(expected, nan_ok=True), (name, method, ours)
+
+
+def test_rows_say_which_detector_was_selected(two_tables):
+    table = write_transfer(two_tables / "trivia", two_tables / "nq", two_tables / "out", replicates=5)
+    frozen = load_frozen(two_tables / "frozen" / "frozen_config.yaml")
+    assert set(table["selected_feature_set"]) == {frozen.feature_set} and set(table["variant"]) == {frozen.variant}
+    detector = json.loads((two_tables / "out" / "transfer_meta.json").read_text())["detectors"]["tiny"]
+    assert detector["feature_set"] == frozen.feature_set and detector["lens_sha256"] == "a" * 64
+    assert detector["nq_run"] == {"run_id": "nq_test", "dataset_revision": nq_open.DATASET_REVISION,
+                                  "splits_file_sha256": None}
+
+
+def test_a_table_with_missing_questions_is_refused(two_tables):
+    path = two_tables / "nq" / "main_table_meta.json"
+    meta = json.loads(path.read_text())
+    meta["counts"]["tiny"]["missing"] = 3
+    path.write_text(json.dumps(meta))
+    with pytest.raises(ValueError, match="3 Natural Questions questions have no record"):
+        write_transfer(two_tables / "trivia", two_tables / "nq", two_tables / "out", replicates=5)
 
 
 def test_the_meta_names_both_sets_and_hashes_their_files(two_tables):
@@ -146,7 +179,7 @@ def test_tables_with_different_methods_are_refused():
 
 def test_draws_with_one_class_give_no_interval():
     scores = pd.DataFrame({"correct_strict": [1, 1, 1], "confidence": [0.1, 0.2, 0.3]})
-    draws = resampled_aurocs(scores, ["confidence"], "correct_strict", 4, np.random.default_rng(0))
+    draws = resampled_aurocs(scores, ["confidence"], "correct_strict", 4, seed=0)
     assert np.isnan(draws["confidence"]).all()
     assert np.isnan(interval(draws["confidence"], 0.95)).all()
 

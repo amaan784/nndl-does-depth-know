@@ -6,7 +6,8 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from ddk.data import nq_open
+from ddk.data import nq_open, triviaqa
+from ddk.data.splits import ALL_SPLITS
 from ddk.run import sha256_file
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -91,10 +92,12 @@ def test_the_list_is_what_the_pinned_dataset_gives():
     rows = nq_open.load_nq_open()
     meta = json.loads(META.read_text(encoding="utf-8"))
     assert len(rows) == meta["source_rows"]
-    ungradable = []
-    for number, row in enumerate(rows):
-        if not nq_open.is_gradable(nq_open.accepted_answers(row["answer"])):
-            ungradable.append(nq_open.question_id(number))
-    assert ungradable == meta["left_out"]["ungradable"]
+    trivia = {}
+    for split in ALL_SPLITS:
+        for record in triviaqa.load_records(split, str(ROOT / "data" / "splits.csv")):
+            trivia[record["question_id"]] = record["question"]
+    chosen, left_out = nq_open.choose_questions(rows, trivia)
+    assert chosen == nq_open.load_question_file(QUESTIONS)["question_id"].tolist()
+    assert left_out == meta["left_out"]
     records = nq_open.load_records("test", QUESTIONS)
     assert len(records) == 3606 and records[0]["question"] == rows[0]["question"]

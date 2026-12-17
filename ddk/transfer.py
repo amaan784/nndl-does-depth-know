@@ -25,8 +25,9 @@ LABELS = ("correct_strict", "correct_lenient")
 SAME_RUN_FIELDS = ("frozen_config_sha256", "model_name", "model_revision", "variant", "feature_set")
 SAME_FEATURE_FIELDS = ("lens", "lens_sha256", "precision", "cache_schema_version")
 INTERVALS = (
-    "the two question sets are resampled separately, since they share no questions. within a "
-    "set every method sees the same draw, so a gain over confidence is paired"
+    "each set uses the main table's own draws, so its intervals equal that table's. within a set "
+    "every method sees the same draw, so a gain over confidence is paired. the sets share no "
+    "questions, so a change pairs each TriviaQA draw with the next Natural Questions draw"
 )
 
 
@@ -57,6 +58,26 @@ def check_same_detector(model: str, trivia_run: dict, nq_run: dict) -> None:
             raise ValueError(f"{model}: {features.get('run_id')} did not run on the pinned {name} questions")
 
 
+def describe_detector(trivia_run: dict, nq_run: dict) -> dict:
+    """the frozen detector and the two runs it scored"""
+    detector = {}
+    for name in SAME_RUN_FIELDS:
+        detector[name] = trivia_run[name]
+    for name in SAME_FEATURE_FIELDS:
+        detector[name] = trivia_run["test_features"][name]
+    for name, run in (("trivia", trivia_run), ("nq", nq_run)):
+        features = run["test_features"]
+        detector[f"{name}_run"] = {"run_id": features["run_id"], "dataset_revision": features["dataset_revision"],
+                                   "splits_file_sha256": features.get("splits_file_sha256")}
+    return detector
+
+
+def check_complete(model: str, counts: dict, name: str) -> None:
+    """every listed question must have a record, whether or not it could be scored"""
+    if counts["missing"]:
+        raise ValueError(f"{model}: {counts['missing']} {name} questions have no record")
+
+
 def model_scores(scores: pd.DataFrame, model: str) -> pd.DataFrame:
     """one model's rows, without the methods that only the other model has"""
     rows = scores[scores["model"] == model].drop(columns=["model", "variant"])
@@ -65,8 +86,12 @@ def model_scores(scores: pd.DataFrame, model: str) -> pd.DataFrame:
     return rows.dropna(axis="columns", how="all").reset_index(drop=True)
 
 
-def resampled_aurocs(scores: pd.DataFrame, methods: list, label: str, replicates: int, rng) -> dict:
-    """auroc per method and draw, nan for a draw that holds one class only"""
+def resampled_aurocs(scores: pd.DataFrame, methods: list, label: str, replicates: int, seed: int) -> dict:
+    """auroc per method and draw, nan for a draw that holds one class only
+
+    the draws are those of ddk.bootstrap.paired_bootstrap with the same seed
+    """
+    rng = np.random.default_rng(seed)
     correct = scores[label].to_numpy()
     risks = {}
     draws = {}
@@ -98,26 +123,27 @@ def compare_model(trivia: pd.DataFrame, nq: pd.DataFrame, label: str, seed: int,
     methods = methods_in(trivia)
     if methods != methods_in(nq):
         raise ValueError(f"the two tables hold different methods: {methods} and {methods_in(nq)}")
-    trivia_seed, nq_seed = np.random.SeedSequence(seed).spawn(2)
-    sets = {"trivia": (trivia, np.random.default_rng(trivia_seed)), "nq": (nq, np.random.default_rng(nq_seed))}
+    sets = {"trivia": trivia, "nq": nq}
     points = {}
     draws = {}
-    for name, (scores, rng) in sets.items():
+    for name, scores in sets.items():
         points[name] = {}
         for method in methods:
             points[name][method] = auroc(scores[method].to_numpy(), scores[label].to_numpy())
-        draws[name] = resampled_aurocs(scores, methods, label, replicates, rng)
+        draws[name] = resampled_aurocs(scores, methods, label, replicates, seed)
 
     rows = []
     for method in methods:
         row = {"method": method, "kind": method_kind(method)}
-        for name, (scores, _) in sets.items():
+        for name, scores in sets.items():
             row[f"{name}_n"] = len(scores)
             row[f"{name}_accuracy"] = float(scores[label].mean())
             row[f"{name}_auroc"] = points[name][method]
             row[f"{name}_low"], row[f"{name}_high"] = interval(draws[name][method], confidence)
         row["change"] = points["nq"][method] - points["trivia"][method]
-        row["change_low"], row["change_high"] = interval(draws["nq"][method] - draws["trivia"][method], confidence)
+        # one seed starts both sets, so the same draw number is not used for both
+        nq_draws = np.roll(draws["nq"][method], -1)
+        row["change_low"], row["change_high"] = interval(nq_draws - draws["trivia"][method], confidence)
         for name in sets:
             row[f"{name}_gain"] = math.nan
             row[f"{name}_gain_low"] = math.nan
@@ -142,14 +168,20 @@ def write_transfer(trivia_dir: str | Path, nq_dir: str | Path, out_dir: str | Pa
                          f"and {sorted(nq_meta['runs'])}")
     tables = []
     seeds = {}
+    detectors = {}
     for model, trivia_run in trivia_meta["runs"].items():
         check_same_detector(model, trivia_run, nq_meta["runs"][model])
+        check_complete(model, trivia_meta["counts"][model], "TriviaQA")
+        check_complete(model, nq_meta["counts"][model], "Natural Questions")
         seeds[model] = trivia_run["seed"]
+        detectors[model] = describe_detector(trivia_run, nq_meta["runs"][model])
         for label in LABELS:
             rows = compare_model(model_scores(trivia_scores, model), model_scores(nq_scores, model), label,
                                  seeds[model], replicates, confidence)
             rows.insert(0, "label", label)
             rows.insert(0, "model", model)
+            rows["variant"] = trivia_run["variant"]
+            rows["selected_feature_set"] = trivia_run["feature_set"]
             tables.append(rows)
     table = pd.concat(tables, ignore_index=True)
 
@@ -160,6 +192,7 @@ def write_transfer(trivia_dir: str | Path, nq_dir: str | Path, out_dir: str | Pa
             files[name][file] = sha256_file(Path(folder) / file)
     meta = {
         "question_sets": {"trivia": splits.DATASET, "nq": nq_open.DATASET},
+        "detectors": detectors,
         "counts": {"trivia": trivia_meta["counts"], "nq": nq_meta["counts"]},
         "labels": LABELS,
         "reference": REFERENCE,

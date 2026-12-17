@@ -20,7 +20,7 @@ The first `modal run` builds the worker image, and later runs reuse it. The imag
 - Python 3.12, torch 2.9.1, the pinned `requirements.txt` and bitsandbytes 0.50.2
 - both models at their pinned revisions
 - `microsoft/deberta-large-mnli`
-- both TriviaQA splits
+- both TriviaQA splits, and the Natural Questions Open validation split
 
 ## How a run works
 
@@ -47,6 +47,7 @@ Outputs go to the Modal volume `ddk-outputs`, mounted at `/vol` in every worker:
 | `semantic/qwen25-1.5b` | semantic entropy on the 500 subset questions |
 | `main_table/` | the held-out main table, figure and scores |
 | `audit/audit.csv` | the 100 failures to label |
+| `transfer/` | `transfer.csv` and `transfer_meta.json`, with the Natural Questions table in `transfer/nq_open` |
 
 ## Stages, in order
 
@@ -137,8 +138,8 @@ The detectors frozen on TriviaQA score Natural Questions Open with no refitting,
 
 - **Questions.** `data/nq_open.csv` lists 3,606 of the 3,610 validation questions at a pinned revision. `scripts/make_nq_questions.py` builds it. The rule was fixed before any model ran: leave out questions whose accepted answers are all empty after normalization (2), and questions that are also in `data/splits.csv` (2, one val and one lens prompt). `data/nq_open_meta.json` names all four. The dataset has no IDs, so `nq_0012` is row 12.
 - **Runs.** `configs/*_fp16_nq.yaml` differ from the test configs only in the questions and the run ID. Manifests record the dataset and its revision, and `check_handoff.py` checks these runs against `data/nq_open.csv`.
-- **Tables.** `main_table.py --splits data/nq_open.csv` writes the same table as for TriviaQA, into `transfer/nq_open`. `transfer.py` then writes `transfer/transfer.csv`: AUROC on both sets, the change, and each method's gain over confidence, with 95% intervals.
-- **Checks.** `transfer.py` refuses two tables that do not share the frozen file, model revision, lens checkpoint and precision.
+- **Tables.** `main_table.py --splits data/nq_open.csv` writes the same table as for TriviaQA, into `transfer/nq_open`. `transfer.py` then writes `transfer/transfer.csv`: AUROC on both sets, the change, and each method's gain over confidence, with 95% intervals. Each set's intervals are the ones in its own main table.
+- **Checks.** `transfer.py` refuses two tables that do not share the frozen file, model revision, lens checkpoint and precision, or that lack a listed question.
 - **Grading.** Natural Questions lists fewer accepted answers per question than TriviaQA, so more right answers are likely to fail the strict rule. The table repeats every row with the lenient label as a check. The failure audit covers TriviaQA only.
 
 ## Run by hand
