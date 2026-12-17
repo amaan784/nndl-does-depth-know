@@ -48,6 +48,19 @@ def _expected():
     expected.append(f"On the {int(matched.matched_n['int4']):,} questions where")
     expected.append(f"lowers the detector's AUROC by {-matched.auroc_delta['int4']:.3f}")
     expected.append(f"On all {int(full.n['int4']):,} it stays at {full.auroc['int4']:.3f}")
+
+    splits = pd.read_csv(ROOT / "data/splits.csv").split.value_counts()
+    expected.append(f"frozen on {splits['fit'] + splits['val']:,} other TriviaQA questions")
+    expected.append(f"tuned lens used {splits['lens']:,} more")
+    expected.append(f"run for Qwen on {int(subset.n['semantic_entropy'])} test questions")
+    audit = pd.read_csv(ROOT / "data/audit.csv", keep_default_na=False)
+    share = (audit.label == "paraphrase").mean()
+    expected.append(f"audit of {len(audit)} TriviaQA answers marked wrong, about one in {'ten' if round(share, 1) == 0.1 else share}")
+    expected.append(f"a person checked {len(pd.read_csv(ROOT / 'data/audit_blind_check.csv'))} of the rows")
+    reviewed = pd.read_csv(ROOT / "results/error_analysis/reviewed_errors.csv", keep_default_na=False)
+    # change this line once a person has read the notes
+    assert reviewed.review_status.str.endswith("human_pending").all()
+    expected.append(f"{len(reviewed)} cases with AI-written notes that no person has checked yet")
     return expected
 
 
@@ -64,7 +77,9 @@ def test_the_readme_numbers_match_the_results():
 
 
 def test_a_wrong_number_is_caught():
-    for old, new in (("0.835 | 0.813", "0.845 | 0.813"), ("It scores 0.854", "It scores 0.845"), ("0.034", "0.043")):
+    for old, new in (("0.835 | 0.813", "0.845 | 0.813"), ("It scores 0.854", "It scores 0.845"), ("0.034", "0.043"),
+                     ("audit of 100", "audit of 200"), ("one in ten", "one in five"), ("2,000 other", "5,000 other"),
+                     ("on 500 test", "on 600 test"), ("20 cases", "30 cases")):
         assert README.count(old) == 1
         assert len(_missing(README.replace(old, new))) == 1
 
@@ -84,12 +99,10 @@ def test_the_claims_hold_in_the_result_files():
     subset = main.loc[("semantic-entropy subset", "qwen")]
     assert subset.gap_low["selected"] < 0 < subset.gap_high["selected"]
     assert subset.auroc["semantic_entropy"] >= subset.auroc["selected"]
-    audit = pd.read_csv(ROOT / "data/audit.csv", keep_default_na=False)
-    assert 0.08 <= (audit.label == "paraphrase").mean() <= 0.12
 
 
 def test_the_files_the_readme_names_exist():
     for name in ("main_table", "transfer", "precision", "error_analysis", "lens", "fp16_runs"):
         assert f"`results/{name}/`" in README and any((ROOT / "results" / name).iterdir())
-    for name in ("evaluate_precision", "error_analysis", "paper_numbers", "make_splits", "run"):
+    for name in ("evaluate_precision", "error_analysis", "transfer", "paper_numbers", "make_splits", "run"):
         assert f"scripts/{name}.py" in README and (ROOT / f"scripts/{name}.py").exists()

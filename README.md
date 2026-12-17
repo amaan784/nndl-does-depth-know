@@ -6,7 +6,7 @@ A language model builds its answer layer by layer. We read the prediction at eve
 
 ## Results
 
-AUROC for telling wrong answers from right ones, on questions the detector never saw. It was fitted, chosen and frozen on 2,000 other TriviaQA questions, and it goes to Natural Questions unchanged.
+AUROC for telling wrong answers from right ones, on questions the detector never saw. It was fitted, chosen and frozen on 2,000 other TriviaQA questions, and it goes to Natural Questions unchanged. The tuned lens used 5,000 more, none of them test questions.
 
 | Method | Qwen, TriviaQA | SmolLM2, TriviaQA | Qwen, Natural Questions | SmolLM2, Natural Questions |
 |---|---|---|---|---|
@@ -17,25 +17,26 @@ AUROC for telling wrong answers from right ones, on questions the detector never
 
 There are 3,000 TriviaQA test questions and 3,606 Natural Questions. Brackets are 95% bootstrap intervals over questions.
 
-- **Depth helps, a little.** The gain over final confidence is small but clear for both models and both datasets. Answer log probability is the stronger simple baseline, and the gain over it is smaller. The gain comes from the entropy of each layer's prediction. How early the answer settles, how often it changes and how long it is held are weak signals alone (AUROC 0.51 to 0.61).
+- **Depth helps, a little.** The gain over final confidence is small but clear for both models and both datasets. Answer log probability is the stronger simple baseline. The gain over it is smaller, and for SmolLM2 it is not clear. The detector works mainly from the entropy of each layer's prediction. How early the answer settles, how often it changes and how long it is held are weak signals alone (AUROC 0.51 to 0.61).
 - **Semantic entropy does at least as well.** It needs ten more answers per question, so it was run for Qwen on 500 test questions. It scores 0.854 there, the detector 0.838 and final confidence 0.813. On those 500 questions the detector's gain over confidence is not clear (0.025, -0.003 to 0.055).
-- **4-bit.** On the 1,378 questions where fp16, 8-bit and 4-bit Qwen give the same answer, 4-bit lowers the detector's AUROC by 0.034. On all 3,000 it stays at 0.835. The second number does not show that the detector is unaffected, because 4-bit also makes more errors that are easy to flag.
-- **Grading.** An answer counts as right only if it matches an accepted answer exactly. In an audit of 100 answers marked wrong, about one in ten was right in other words.
+- **4-bit.** On the 1,378 questions where fp16, 8-bit and 4-bit Qwen give the same answer, 4-bit lowers the detector's AUROC by 0.034. On all 3,000 it stays at 0.835. The second number does not show that the detector is unaffected, because the 4-bit model gets fewer questions right, and the right answers it loses are mostly ones the detector finds hard to tell from errors.
+- **Grading.** An answer counts as right only if it equals an accepted answer once case, punctuation and articles are ignored. In an audit of 100 TriviaQA answers marked wrong, about one in ten was right in other words. Claude Opus 5.5 labeled the audit, and a person checked 22 of the rows.
 
 | Folder | What is in it |
 |---|---|
 | `results/main_table/` | every method on TriviaQA, with intervals |
 | `results/transfer/` | the same methods on Natural Questions, and the change from TriviaQA |
 | `results/precision/` | fp16, 8-bit and 4-bit Qwen, on matched and on all questions |
-| `results/error_analysis/` | answers marked wrong, by confidence, 20 reviewed cases and three example traces |
+| `results/error_analysis/` | answers marked wrong, by confidence, 20 cases with AI-written notes that no person has checked yet, and three example traces |
 | `results/lens/`, `results/fp16_runs/` | tuned lens checks and run manifests |
 | `data/` | the question splits, the Natural Questions list and the audit |
 
-To rebuild the tables without a GPU, download the raw outputs (`ddk-outputs`, about 1 GB, see [docs/MODAL.md](docs/MODAL.md)), then:
+To rebuild the tables without a GPU, get the raw outputs (`ddk-outputs`, about 1 GB, on the team's Drive and Modal volume), then:
 ```bash
 python scripts/evaluate_precision.py --outputs-root /path/to/ddk-outputs --out-dir results/precision
-python scripts/error_analysis.py --outputs-root /path/to/ddk-outputs --out-dir results/error_analysis
-python scripts/paper_numbers.py collect --outputs /path/to/ddk-outputs   # main table, lens checks, run manifests
+python scripts/error_analysis.py --outputs-root /path/to/ddk-outputs --out-dir results/error_analysis   # reads the Qwen tokenizer from Hugging Face
+python scripts/transfer.py --trivia /path/to/ddk-outputs/main_table --nq /path/to/ddk-outputs/transfer/nq_open --out-dir results/transfer
+python scripts/paper_numbers.py collect --outputs /path/to/ddk-outputs   # copies the main table, lens checks and run manifests
 python scripts/paper_numbers.py write                                    # one LaTeX macro per paper number
 ```
 
@@ -72,7 +73,7 @@ python scripts/make_splits.py --seed 20261205   # already committed as data/spli
 python scripts/run.py --config configs/qwen_fp16_pilot.yaml   # resumable, see docs/PLAN_ADIT.md
 ```
 
-Tests: `pytest -q` runs the fast suite. `pytest -m slow` downloads the models, and `pytest -m gpu` needs CUDA.
+Tests: `pytest -q` runs the fast suite. `pytest -m slow` downloads the models, and `pytest -m gpu` needs a GPU.
 
 ## Plans
 
