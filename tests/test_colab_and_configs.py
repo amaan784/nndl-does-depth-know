@@ -99,7 +99,7 @@ def test_limit_slices_records_with_or_without_lens(monkeypatch, tmp_path, lens):
     mod = _run_script()
     seen = {}
     records = [{"question_id": f"q{i}", "question": "?", "aliases": ["a"]} for i in range(20)]
-    monkeypatch.setattr(mod, "load_records", lambda split, f: records)
+    monkeypatch.setattr(mod, "load_records", lambda data: records)
     monkeypatch.setattr(mod, "load_model", lambda m, d: type("LM", (), {"model": None, "name": "n", "revision": "r" * 8, "device": "cpu", "dtype": "f", "precision": "fp16"})())
     monkeypatch.setattr(mod, "LogitLens", lambda m: type("L", (), {"name": "logit"})())
     monkeypatch.setitem(sys.modules, "ddk.tuned_lens", type(sys)("ddk.tuned_lens"))

@@ -135,13 +135,15 @@ def check_coverage(man: dict, answers: pd.DataFrame, splits_file: str | Path | N
         if sorted(int(x) for x in s) != want:
             fails.append(f"{qid} has sample_idx {sorted(s.tolist())}, expected 0..{(k or 0) - 1}")
     if splits_file is not None and Path(splits_file).exists():
-        from ddk.data.splits import ids_for, load_split_file
+        from ddk.data.questions import question_file, question_ids
         from ddk.run import sha256_file
 
+        # a Natural Questions run is checked against its own question list
+        splits_file = question_file(man.get("dataset"), splits_file)
         if sha256_file(splits_file) != man.get("splits_file_sha256"):
             fails.append(f"{splits_file} differs from the splits file the run used (sha256)")
         else:
-            split_ids = ids_for(load_split_file(str(splits_file)), man["split"])
+            split_ids = question_ids(man.get("dataset"), splits_file, man["split"])
             if qids != split_ids[: len(qids)]:
                 bad = next(i for i, (a, b) in enumerate(zip(qids, split_ids + [None] * len(qids))) if a != b)
                 fails.append(f"question {bad} is {qids[bad]}, split {man['split']!r} has {split_ids[bad] if bad < len(split_ids) else 'nothing'}")
