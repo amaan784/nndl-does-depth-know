@@ -1,2 +1,4 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# runs record the sha256 of these files, so windows must not change their line endings
+data/*.csv text eol=lf
