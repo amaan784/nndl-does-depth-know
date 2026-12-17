@@ -111,13 +111,17 @@ def test_the_baseline_reads_the_last_layer_and_the_answer_only():
         assert len(set(sets[name])) == len(sets[name])
     # traj, three entropies per layer and d, f, r, with the last residual entropy already in output
     assert len(sets["output_plus_all_layers"]) == 4 * 28 + 3 + 3
+    assert len(sets["earlier_entropy"]) == 27 and len(sets["earlier_layers"]) == 4 * 27 + 3
+    for name in ("earlier_entropy", "earlier_layers"):
+        for column in sets[name]:
+            assert not column.endswith("_28") and column not in sets["output"]
 
 
 def test_same_length_auroc_counts_pairs_of_one_length_only():
     risk = [0.9, 0.1, 0.2, 0.8, 0.5]
     correct = [0, 1, 0, 1, 1]
     lengths = [1, 1, 2, 2, 2]
-    # length 1 has one pair, ranked right. length 2 has two, both ranked wrong
+    # one pair of length 1, ranked right, and two of length 2, both ranked wrong
     assert same_length_auroc(risk, correct, lengths) == pytest.approx(1 / 3)
     # with one length it is the plain auroc, ties included
     tied = [0.5, 0.5, 0.2, 0.8, 0.5]
@@ -128,8 +132,9 @@ def test_same_length_auroc_counts_pairs_of_one_length_only():
 
 def test_same_length_auroc_edge_cases():
     assert np.isnan(same_length_auroc([0.1, 0.9], [1, 0], [1, 2]))
-    with pytest.raises(ValueError, match="finite"):
-        same_length_auroc([0.1, np.nan], [1, 0], [1, 1])
+    for risk, correct in (([0.1, np.nan], [1, 0]), ([0.1, 0.2], [1, np.nan]), ([0.1, 0.2], [2, 0])):
+        with pytest.raises(ValueError, match="finite"):
+            same_length_auroc(risk, correct, [1, 1])
 
 
 def test_the_l2_is_fixed_or_picked_on_validation(built):
@@ -165,8 +170,13 @@ def test_the_tables_hold_every_method_set_and_label(built, written):
     for (name, _, _), rows in blocks:
         extra = {"semantic_entropy"} if name == "semantic-entropy subset" else set()
         assert set(rows["method"]) == expected | extra
-        # the output baseline is the reference, so only its row has no gap
-        assert rows.loc[rows["gap_to_reference"].isna(), "method"].tolist() == ["output"]
+        rows = rows.set_index("method")
+        # only a reference has no gap to itself
+        assert rows.index[rows["gap_to_output"].isna()].tolist() == ["output"]
+        assert rows.index[rows["gap_to_detector"].isna()].tolist() == ["selected"]
+        assert rows.index[rows["gap_to_confidence"].isna()].tolist() == ["confidence"]
+        assert rows.loc["selected", "gap_to_output"] == pytest.approx(-rows.loc["output", "gap_to_detector"])
+        assert rows.loc["selected", "output_gap_low"] == pytest.approx(-rows.loc["output", "detector_gap_high"])
     for name, table in tables.items():
         assert pd.read_csv(out / f"{name}.csv").shape == table.shape
         assert b"\r" not in (out / f"{name}.csv").read_bytes()
@@ -200,8 +210,23 @@ def test_the_meta_says_it_is_exploratory_and_names_its_files(built, written):
     details = meta["models"]["tiny"]
     assert details["output_detector"]["columns"] == method_sets(3)["output"]
     assert details["source_file_sha256"]["frozen_config.yaml"] == sha256_file(built[0]["frozen"])
-    fit_file = built[0]["features"]["fit"] / "features.parquet"
-    assert details["source_file_sha256"]["fit/features.parquet"] == sha256_file(fit_file)
+    assert details["setup"]["tokenizer_revision"] == "0" * 40 and details["setup"]["cache_schema_version"] == 1
+    assert details["runs"]["natural questions"]["dataset_revision"] == nq_open.DATASET_REVISION
+    assert details["runs"]["held-out"]["precision"] == "fp16" and "seed" in details["runs"]["fit"]
+    # every file that was read: two per features folder, two per precision run, the frozen one and entropy
+    hashes = details["source_file_sha256"]
+    folders = {*built[0]["features"].values()}
+    outputs = []
+    for output_dir, features_dir in built[0]["precision"].values():
+        folders.add(features_dir)
+        outputs.append(output_dir)
+    assert len(hashes) == 2 * len(folders) + 2 * len(outputs) + 2
+    for folder in folders:
+        for name in ("features.parquet", "features_meta.json"):
+            assert hashes[f"{folder.parent.name}/{folder.name}/{name}"] == sha256_file(folder / name)
+    for folder in outputs:
+        for name in ("answers.parquet", "manifest.json"):
+            assert hashes[f"outputs/{folder.name}/{name}"] == sha256_file(folder / name)
     assert set(details["validation_l2"]) == set(method_sets(3))
 
 
@@ -246,16 +271,23 @@ def test_a_question_without_a_record_is_refused(built, tmp_path):
     assert not (tmp_path / "out").exists()
 
 
-def test_a_quantized_run_with_another_lens_is_refused(built, tmp_path):
+@pytest.mark.parametrize("field", ["lens_sha256", "tokenizer_revision", "cache_schema_version", "dataset_revision"])
+def test_a_quantized_run_from_another_setup_is_refused(built, tmp_path, field):
     files, question_files = built
     output_dir, features_dir = files["precision"]["int4"]
-    copied = tmp_path / "features" / features_dir.name
-    shutil.copytree(features_dir, copied)
-    meta = json.loads((copied / "features_meta.json").read_text())
-    meta["source"]["lens_sha256"] = "c" * 64
-    (copied / "features_meta.json").write_text(json.dumps(meta))
-    changed = {**files, "precision": {**files["precision"], "int4": (output_dir, copied)}}
-    with pytest.raises(ValueError, match="lens"):
+    shutil.copytree(features_dir, tmp_path / "features" / features_dir.name)
+    shutil.copytree(output_dir, tmp_path / "outputs" / output_dir.name)
+    copied = (tmp_path / "outputs" / output_dir.name, tmp_path / "features" / features_dir.name)
+    meta = json.loads((copied[1] / "features_meta.json").read_text())
+    meta["source"][field] = "other"
+    (copied[1] / "features_meta.json").write_text(json.dumps(meta))
+    if field == "lens_sha256":
+        # the manifest agrees here, so only the detector's own lens file can tell
+        manifest = json.loads((copied[0] / "manifest.json").read_text())
+        manifest["lens_meta"]["translators_sha256"] = "other"
+        (copied[0] / "manifest.json").write_text(json.dumps(manifest))
+    changed = {**files, "precision": {**files["precision"], "int4": copied}}
+    with pytest.raises(ValueError, match=f"int4 features have {field}"):
         write_output_baseline({"tiny": changed}, question_files, tmp_path / "out", replicates=5)
 
 

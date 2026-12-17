@@ -49,7 +49,7 @@ def main() -> None:
     written = write_output_baseline(model_files(args.outputs_root), QUESTION_FILES, args.out_dir, args.replicates)
     table = written["output_baseline"]
     strict = table[(table["label"] == "correct_strict") & (table["l2_rule"] == "fixed")]
-    columns = ["model", "evaluated_on", "method", "auroc", "gap_to_reference", "gap_low", "gap_high"]
+    columns = ["model", "evaluated_on", "method", "auroc", "gap_to_confidence", "gap_to_detector", "gap_to_output"]
     print(strict[columns].round(4).to_string(index=False))
     print(written["same_length"].round(4).to_string(index=False))
     print(written["output_precision"].round(4).to_string(index=False))
