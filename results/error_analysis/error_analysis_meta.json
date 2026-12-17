@@ -37,11 +37,11 @@
     "frozen/qwen25-1.5b/frozen_config.yaml": "0d3f82c0fa5f34eb541c7562fc3826110f8cee4d80abb628dc0852a613eb25cf"
   },
   "splits_sha256": "8289957a9b17de79bc650af4ccefb7d40a3d429dfa0e2b65da7293aab5362b4c",
-  "script_sha256": "852b1f2a75b1da6f11c67f09b55c647725e5caf8a4644077789e5c1ab6b1e6ef",
+  "script_sha256": "abf5086823159b350e83897c40e3376f2a089582778a15d0f7a04c6df72fb4d8",
   "python": "3.12.5",
   "platform": "Windows-11-10.0.26300-SP0",
   "numpy": "2.2.6",
   "pandas": "2.3.3",
-  "runtime_seconds": 22.031,
+  "runtime_seconds": 34.062,
   "seed": null
 }

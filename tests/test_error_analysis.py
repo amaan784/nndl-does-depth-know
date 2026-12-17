@@ -1,4 +1,5 @@
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -227,6 +228,25 @@ def test_the_committed_review_says_who_did_it():
     assert right.question_id.tolist() == ["tc_954", "qg_3921"] and right.quartile.eq(4).all()
     assert rows.review_note.str.startswith("Clear reference mismatch").sum() == 18
     assert "strict failures" in meta["quartile_rule"] and "strict failures" in meta["review_selection"]
+    # the only mention of a person is that none has judged the row
+    assert rows.review_note.str.count("human|person|by hand").eq(1).all()
+
+
+def test_the_numbers_in_the_notes_match_their_rows():
+    folder = Path(__file__).resolve().parents[1] / "results" / "error_analysis"
+    for row in pd.read_csv(folder / "reviewed_errors.csv", keep_default_na=False).to_dict("records"):
+        quoted = re.findall(r"L(\d+)=(\d\.\d+)", row["review_note"])
+        assert len(quoted) == 4
+        for layer, value in quoted:
+            assert f"{row[f'traj_{layer}']:.3f}" == value
+        assert f"risk rank {row['risk_percentile']:.1%} of" in row["review_note"]
+
+
+def test_the_committed_results_come_from_the_committed_script():
+    root = Path(__file__).resolve().parents[1]
+    meta = json.loads((root / "results" / "error_analysis" / "error_analysis_meta.json").read_text())
+    # an edit to the script needs a rerun, since the meta text comes from it
+    assert meta["script_sha256"] == text_sha256(root / "scripts" / "error_analysis.py")
 
 
 @pytest.mark.parametrize("column", ["extracted_answer", "reference_aliases", "trace_observation"])

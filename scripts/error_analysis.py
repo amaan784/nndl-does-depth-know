@@ -1,7 +1,7 @@
 """CPU-only strict-failure quartiles and illustrative traces from saved Qwen FP16 results.
 
-A strict failure is an answer the strict rule marks wrong. A few are right in other words, so the
-tables do not call them errors.
+A strict failure is an answer the strict rule marks wrong. About one in ten is right in other words
+(data/audit_summary.json, from fit and val), so the tables do not call them errors.
 
 The example figure names tokens, so the run's tokenizer is read from the Hugging Face cache or hub.
 """
