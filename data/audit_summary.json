@@ -114,7 +114,7 @@
   ],
   "sample_sha256": "827f3c3be75b94333a13f8166e11deba188277f65dd7d811681fcb7d112f4d4a",
   "grader_version": "v2",
-  "grader_behavior_sha256": "d9ee91306d237aa0a773c27b5ce5866d4fcad05f552814ffced94245383e2ac7",
+  "grader_behavior_sha256": "39735da3cd6c91a95b4d5036154a8c3bb04246e3ca43a173b821b90594d4e847",
   "seed": 20261205,
   "notes": "Shares are over strict failures. Weighted shares reweight the equal-size strata by their failure counts. Lenient precision has few credited rows, see k and n, and ambiguous rows count against it."
 }
