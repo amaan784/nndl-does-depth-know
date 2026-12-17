@@ -748,7 +748,7 @@ def _audit_numbers(src: Sources) -> dict[str, str]:
 
 def _blind_numbers(src: Sources) -> dict[str, str]:
     """A person's labels for some audit rows, made without seeing the passes' labels, against both passes."""
-    names = ["BlindN", "BlindAgreeFirst", "BlindAgreeSecond", "AuditRelabeled"]
+    names = ["BlindN", "BlindAgreeFirst", "BlindAgreeSecond", "BlindOutvoted", "AuditRelabeled"]
     path = src.path("data", BLIND_CHECK)
     first, second = src.path("data", "audit.csv"), src.path("data", "audit_second_pass.csv")
     if not (path.exists() and first.exists() and second.exists()):
@@ -765,7 +765,10 @@ def _blind_numbers(src: Sources) -> dict[str, str]:
     unknown = sorted(set(table.index) - set(audit.index))
     if unknown:
         raise ValueError(f"data/{BLIND_CHECK} has rows that are not in the audit: {unknown[:5]}")
-    if "model" in table and (table["model"] != audit.loc[table.index, "model"]).any():
+    for name, frame in ((BLIND_CHECK, table), ("audit.csv", audit)):
+        if "model" not in frame:
+            raise ValueError(f"data/{name} has no model column, so the blind rows cannot be matched to the audit")
+    if (table["model"] != audit.loc[table.index, "model"]).any():
         raise ValueError(f"data/{BLIND_CHECK} gives another model than data/audit.csv for some rows")
     blind = _audit_labels(table, "label", BLIND_CHECK)
     first_pass = _audit_labels(audit, "first_pass_label", first.name)
@@ -777,6 +780,8 @@ def _blind_numbers(src: Sources) -> dict[str, str]:
         "BlindN": count(len(blind)),
         "BlindAgreeFirst": count(int((blind == first_pass.loc[blind.index]).sum())),
         "BlindAgreeSecond": count(int((blind == second_pass.loc[blind.index]).sum())),
+        # rows where the person's label lost to the two passes, so not every disagreement changed a label
+        "BlindOutvoted": count(int((blind != final.loc[blind.index]).sum())),
         # labels the check settled differently from the first pass
         "AuditRelabeled": count(int((final != first_pass).sum())),
     }
@@ -829,14 +834,27 @@ def transfer_problems(src: Sources) -> list[str]:
     if (src.results / MAIN_TABLE).exists():
         main = pd.read_csv(src.results / MAIN_TABLE)
         main = main[main["evaluated_on"] == "held-out"].set_index(["model", "method"])
+        # a missing value is a difference too, so test for closeness rather than for a gap
+        def same(a, b) -> bool:
+            return bool(abs(a - b) <= 1e-9)
+
+        pairs = (("trivia_auroc", "auroc"), ("trivia_low", "auroc_low"), ("trivia_high", "auroc_high"))
+        gains = (("trivia_gain", "gap_to_reference"), ("trivia_gain_low", "gap_low"), ("trivia_gain_high", "gap_high"))
         for r in table.itertuples():
             if (r.model, r.method) not in main.index:
                 continue
             m = main.loc[(r.model, r.method)]
-            if r.trivia_n != m["n"] or abs(r.trivia_auroc - m["auroc"]) > 1e-9:
+            if r.trivia_n != m["n"] or not all(same(getattr(r, a), m[b]) for a, b in pairs):
                 problems.append(f"the transfer table's TriviaQA {r.model} {r.method} row differs from the main table")
-            if r.method == "selected" and abs(r.trivia_gain - m["gap_to_reference"]) > 1e-9:
+            if r.method == "selected" and not all(same(getattr(r, a), m[b]) for a, b in gains):
                 problems.append(f"the transfer table's TriviaQA {r.model} gain differs from the main table")
+    for model, rows in table.groupby("model"):
+        rows = rows.set_index("method")
+        if {"selected", "confidence"} <= set(rows.index):
+            gain = rows.loc["selected", "nq_auroc"] - rows.loc["confidence", "nq_auroc"]
+            # the paper cites this gain, so it must be the two AUROCs of the same table
+            if not bool(abs(rows.loc["selected", "nq_gain"] - gain) <= 1e-9):
+                problems.append(f"the transfer table's {model} Natural Questions gain is not its AUROC minus confidence's")
     meta_path = src.results / TRANSFER_META
     if not meta_path.exists():
         problems.append("the transfer table has no transfer_meta.json, so its source is unknown")

@@ -269,7 +269,7 @@ def test_an_old_windows_checkout_is_caught(scratch_repo):
 def test_pytest_puts_the_repo_root_on_the_import_path():
     """Tests import scripts/ as a package. Plain `pytest` does not add the working folder to sys.path,
     only `python -m pytest` does, so the config must, or those test modules fail to load."""
-    import tomllib
+    tomllib = pytest.importorskip("tomllib")  # Python 3.11 and later, the project allows 3.10
 
     config = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["pytest"]["ini_options"]
     assert "." in config.get("pythonpath", [])
