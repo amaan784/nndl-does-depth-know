@@ -153,7 +153,7 @@ The result, with the strict label and 95% intervals. The files are in `results/t
 | Qwen | 32.5% to 10.5% | 0.835 to 0.817 | -0.018 (-0.042 to 0.008) | 0.041 (0.022 to 0.060) |
 | SmolLM2 | 29.6% to 10.0% | 0.813 to 0.786 | -0.027 (-0.056 to 0.003) | 0.026 (0.008 to 0.045) |
 
-The detectors still beat final confidence on questions from another source. The intervals of the change include zero but are wide, so they do not show that nothing was lost. The lenient label gives the same picture: the gains are 0.038 and 0.025.
+The detectors still beat final confidence on questions from another source. The intervals of the change include zero but are wide, so they do not show that nothing was lost. With the lenient label the gains are 0.038 and 0.025. Qwen's change is then -0.026 (-0.052 to 0.000), right at the edge, so a small drop for Qwen is likely.
 
 ## Run by hand
 

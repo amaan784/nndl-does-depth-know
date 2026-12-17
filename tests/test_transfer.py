@@ -82,6 +82,44 @@ def test_the_table_holds_each_sets_own_auroc_and_their_difference(two_tables):
     assert np.isnan(strict.loc["confidence", "nq_gain"])
 
 
+def relabel_lenient(folder, every):
+    """give some wrong answers lenient credit, so the two labels differ"""
+    path = folder / "heldout_scores.parquet"
+    scores = pd.read_parquet(path)
+    wrong = scores.index[scores["correct_strict"] == 0][::every]
+    scores.loc[wrong, "correct_lenient"] = 1
+    scores.to_parquet(path, index=False)
+    return scores
+
+
+def test_lenient_rows_use_the_lenient_labels(two_tables):
+    expected = {"trivia": relabel_lenient(two_tables / "trivia", 3), "nq": relabel_lenient(two_tables / "nq", 4)}
+    table = write_transfer(two_tables / "trivia", two_tables / "nq", two_tables / "out", replicates=5)
+    lenient = table[table["label"] == "correct_lenient"].set_index("method")
+    for name, scores in expected.items():
+        assert not scores["correct_lenient"].equals(scores["correct_strict"])
+        for method in lenient.index:
+            value = auroc(scores[method].to_numpy(), scores["correct_lenient"].to_numpy())
+            assert lenient.loc[method, f"{name}_auroc"] == pytest.approx(value), (name, method)
+        assert lenient.loc["selected", f"{name}_accuracy"] == pytest.approx(scores["correct_lenient"].mean())
+
+
+def test_the_change_interval_resamples_the_two_sets_apart(two_tables):
+    trivia = model_scores(read_table(two_tables / "trivia")[0], "tiny")
+    nq = model_scores(read_table(two_tables / "nq")[0], "tiny")
+    table = compare_model(trivia, nq, "correct_strict", seed=4, replicates=60, confidence=0.9).set_index("method")
+    for method in table.index:
+        trivia_draws = resampled_aurocs(trivia, [method], "correct_strict", 60, 4)[method]
+        nq_draws = resampled_aurocs(nq, [method], "correct_strict", 60, 4)[method]
+        changes = []
+        for number in range(60):
+            # the next draw of the second set, since both sets start from one seed
+            changes.append(nq_draws[(number + 1) % 60] - trivia_draws[number])
+        low, high = np.quantile(changes, [0.05, 0.95])
+        assert table.loc[method, "change_low"] == pytest.approx(low), method
+        assert table.loc[method, "change_high"] == pytest.approx(high), method
+
+
 def test_each_sets_intervals_equal_its_main_table(two_tables):
     # the fixture's tables were written with 20 replicates
     table = write_transfer(two_tables / "trivia", two_tables / "nq", two_tables / "out", replicates=20)
@@ -105,12 +143,13 @@ def test_rows_say_which_detector_was_selected(two_tables):
                                   "splits_file_sha256": None}
 
 
-def test_a_table_with_missing_questions_is_refused(two_tables):
-    path = two_tables / "nq" / "main_table_meta.json"
+@pytest.mark.parametrize("folder, title", [("nq", "Natural Questions"), ("trivia", "TriviaQA")])
+def test_a_table_with_missing_questions_is_refused(two_tables, folder, title):
+    path = two_tables / folder / "main_table_meta.json"
     meta = json.loads(path.read_text())
     meta["counts"]["tiny"]["missing"] = 3
     path.write_text(json.dumps(meta))
-    with pytest.raises(ValueError, match="3 Natural Questions questions have no record"):
+    with pytest.raises(ValueError, match=f"3 {title} questions have no record"):
         write_transfer(two_tables / "trivia", two_tables / "nq", two_tables / "out", replicates=5)
 
 
@@ -241,6 +280,20 @@ def test_the_committed_table_agrees_with_both_committed_main_tables():
         for ours, theirs in columns.items():
             expected = main.loc[strict.index, theirs].to_numpy(dtype=float)
             assert strict[f"{name}_{ours}"].to_numpy(dtype=float) == pytest.approx(expected, abs=1e-9, nan_ok=True)
+
+
+def test_every_committed_row_holds_its_own_change():
+    table = pd.read_csv(committed("transfer/transfer.csv"))
+    assert len(table) == 48
+    change = table["nq_auroc"] - table["trivia_auroc"]
+    assert table["change"].to_numpy() == pytest.approx(change.to_numpy(), abs=1e-12)
+    assert (table["change_low"] < table["change"]).all() and (table["change"] < table["change_high"]).all()
+    for name in ("trivia", "nq"):
+        assert (table[f"{name}_low"] < table[f"{name}_auroc"]).all()
+        assert (table[f"{name}_auroc"] < table[f"{name}_high"]).all()
+        # the lenient rule only adds credit
+        accuracy = table.pivot_table(index="model", columns="label", values=f"{name}_accuracy")
+        assert (accuracy["correct_lenient"] > accuracy["correct_strict"]).all()
 
 
 def test_the_committed_run_covers_every_question_with_the_frozen_detectors():
