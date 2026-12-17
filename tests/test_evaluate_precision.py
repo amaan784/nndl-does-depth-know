@@ -1,3 +1,5 @@
+import json
+import sys
 import unittest
 
 import numpy as np
@@ -5,7 +7,8 @@ import pandas as pd
 import pytest
 
 from ddk.bootstrap import paired_bootstrap
-from scripts.evaluate_precision import evaluate_precision
+from precision_fixtures import RUN_NAME, edit_json, write_outputs
+from scripts.evaluate_precision import evaluate_precision, main
 
 
 class PrecisionReportTests(unittest.TestCase):
@@ -120,6 +123,46 @@ def test_questions_other_than_the_split_s_are_refused():
     answers, scores, ids = noisy_inputs()
     with pytest.raises(ValueError, match="differ from expected"):
         evaluate_precision(answers, scores, [*ids[1:], "q999"], replicates=5)
+
+
+def run_main(monkeypatch, root, out):
+    monkeypatch.setattr(sys, "argv", ["evaluate_precision.py", "--outputs-root", str(root), "--out-dir", str(out),
+                                      "--splits", str(root / "splits.csv")])
+    main()
+
+
+def test_the_script_writes_both_tables_and_hashes_what_it_read(tmp_path, monkeypatch):
+    root = write_outputs(tmp_path / "outputs_root")
+    run_main(monkeypatch, root, tmp_path / "out")
+    full = pd.read_csv(tmp_path / "out" / "precision_full.csv")
+    assert full["n"].tolist() == [60, 60, 60] and full["auroc"].notna().all()
+    hashes = json.loads((tmp_path / "out" / "precision_meta.json").read_text())["source_file_sha256"]
+    # the frozen file, and five files for each run, named the same way on every platform
+    assert len(hashes) == 16 and "frozen/qwen25-1.5b/frozen_config.yaml" in hashes
+    assert f"features/{RUN_NAME.format('int4')}/features.parquet" in hashes
+
+
+@pytest.mark.parametrize("folder, file, change, message", [
+    ("outputs", "manifest.json", lambda data: data.update(precision="fp16"), "the manifest says"),
+    ("outputs", "manifest.json", lambda data: data.update(seed=1), "int4 and fp16 differ in seed"),
+    ("features", "features_meta.json", lambda data: data["source"].update(lens_sha256="c" * 64), "different lens checkpoints"),
+])
+def test_the_script_refuses_files_that_do_not_belong_together(tmp_path, monkeypatch, folder, file, change, message):
+    root = write_outputs(tmp_path / "outputs_root")
+    edit_json(root / folder / RUN_NAME.format("int4") / file, change)
+    with pytest.raises(ValueError, match=message):
+        run_main(monkeypatch, root, tmp_path / "out")
+    assert not (tmp_path / "out").exists()
+
+
+def test_the_script_refuses_risks_from_another_detector(tmp_path, monkeypatch):
+    root = write_outputs(tmp_path / "outputs_root")
+    path = root / "features" / RUN_NAME.format("int8") / "heldout_scores.parquet"
+    scores = pd.read_parquet(path)
+    scores["risk"] = scores["risk"] * 0.9
+    scores.to_parquet(path, index=False)
+    with pytest.raises(ValueError, match="60 saved risks"):
+        run_main(monkeypatch, root, tmp_path / "out")
 
 
 if __name__ == "__main__":

@@ -159,7 +159,8 @@ def test_missing_run_in_summary_is_refused(root):
 def _audit_files(root: Path, second_labels: list[str], qwen_k: int = 5) -> None:
     labels = ["clear_error"] * 6 + ["paraphrase"] * 3 + ["ambiguous"]
     ids = [f"a{i:03d}" for i in range(10)]
-    pd.DataFrame({"audit_id": ids, "label": labels}).to_csv(root / "data/audit.csv", index=False)
+    pd.DataFrame({"audit_id": ids, "label": labels, "first_pass_label": labels}).to_csv(
+        root / "data/audit.csv", index=False)
     pd.DataFrame({"audit_id": ids[::-1], "label": second_labels[::-1]}).to_csv(
         root / "data/audit_second_pass.csv", index=False)
     share = {"k": 5, "n": 50, "rate": 0.1, "wilson95": [0.0435, 0.2136]}
@@ -218,7 +219,7 @@ def test_a_typo_in_the_second_pass_is_refused(root):
 
 def _relabel_first_paraphrase(root: Path, first_pass: list[str]) -> None:
     """Change one label after the passes, with the original labels kept in their own column."""
-    _edit_csv(root / "data/audit.csv", lambda f: f.insert(2, "first_pass_label", first_pass))
+    _edit_csv(root / "data/audit.csv", lambda f: f.__setitem__("first_pass_label", first_pass))
     _edit_csv(root / "data/audit.csv", lambda f: f.loc.__setitem__((6, "label"), "ambiguous"))
     _edit_json(root / "data/audit_summary.json",
                lambda d: d.__setitem__("labels", {"clear_error": 6, "paraphrase": 2, "ambiguous": 2}))
@@ -242,6 +243,14 @@ def test_a_missing_first_pass_label_is_refused(root):
     _audit_files(root, labels)
     _relabel_first_paraphrase(root, [*labels[:9], ""])
     with pytest.raises(ValueError, match="no valid first_pass_label for .*a009"):
+        paper_numbers(root)
+
+
+def test_an_audit_without_the_first_pass_column_is_refused(root):
+    labels = ["clear_error"] * 6 + ["paraphrase"] * 3 + ["ambiguous"]
+    _audit_files(root, labels)
+    _edit_csv(root / "data/audit.csv", lambda f: f.drop(columns="first_pass_label", inplace=True))
+    with pytest.raises(ValueError, match="no first_pass_label column"):
         paper_numbers(root)
 
 
@@ -424,7 +433,7 @@ PINNED = {
     # precision: int4 minus fp16 on the identical-answer subset
     "MatchedN": "1{,}378", "MatchedAUROCBase": "0.784", "MatchedAUROCFourBit": "0.751",
     "MatchedFourBitGap": r"\ensuremath{-}0.034", "QwenAccFourBit": r"27.8\%",
-    # the same comparison on every test question, where the drop does not appear
+    # every test question. the labels change with the precision too, so this is another comparison
     "FullAUROCEightBit": "0.835", "FullAUROCFourBit": "0.835", "FullFourBitGap": r"\ensuremath{-}0.001",
     "FullFourBitGapLow": r"\ensuremath{-}0.015", "FullFourBitGapHigh": "+0.012",
     # lenses: means over layers 1 to L-1, the last (identity) layer left out
@@ -461,6 +470,15 @@ def _edit_csv(path: Path, edit) -> None:
     frame = pd.read_csv(path)
     edit(frame)
     frame.to_csv(path, index=False)
+
+
+def _edit_main_table(root: Path, model: str, where: str, method: str, column: str, value) -> None:
+    """change one cell of the copied main table"""
+    def change(table):
+        hit = (table["model"] == model) & (table["evaluated_on"] == where) & (table["method"] == method)
+        assert hit.sum() == 1
+        table.loc[hit, column] = value
+    _edit_csv(root / "results/main_table/main_table.csv", change)
 
 
 def _edit_json(path: Path, edit) -> None:
@@ -507,6 +525,16 @@ SUMMARY = "results/fp16_runs/run_summary.csv"
     (lambda r: _edit_csv(r / "results/main_table/main_table.csv",
                          lambda f: f.loc.__setitem__((f["model"] == "qwen", "selected_feature_set"), "d")),
      "qwen feature_set differs from its meta"),
+    (lambda r: _edit_main_table(r, "smollm2", "held-out", "selected", "auroc", 0.8), "smollm2 selected auroc differs"),
+    (lambda r: _edit_main_table(r, "qwen", "held-out", "d", "auroc_low", 0.5), "qwen d auroc_low differs"),
+    (lambda r: _edit_main_table(r, "qwen", "held-out", "selected", "gap_to_reference", 0.2),
+     "qwen selected gap_to_reference differs"),
+    (lambda r: _edit_main_table(r, "smollm2", "held-out", "selected", "gap_high", 0.2), "smollm2 selected gap_high differs"),
+    (lambda r: _edit_main_table(r, "qwen", "semantic-entropy subset", "semantic_entropy", "auroc", 0.99),
+     "subset semantic_entropy auroc differs"),
+    (lambda r: _edit_main_table(r, "qwen", "semantic-entropy subset", "selected", "n", 400), "subset selected n differs"),
+    (lambda r: _edit_main_table(r, "qwen", "held-out", "selected", "gap_low", None), "qwen selected gap_low differs"),
+    (lambda r: (r / "results/precision/precision_meta.json").unlink(), "no precision_meta.json"),
     (lambda r: _edit_json(r / "results/precision/precision_meta.json",
                           lambda d: d["source_file_sha256"].__setitem__("frozen/qwen25-1.5b/frozen_config.yaml", "0" * 64)),
      "different frozen detectors"),
@@ -533,9 +561,14 @@ def test_empty_value_in_run_summary_is_refused(full_root):
 
 
 def test_subset_rows_on_different_questions_are_refused(full_root):
-    def edit(f):
-        f.loc[(f["evaluated_on"] == "semantic-entropy subset") & (f["method"] == "semantic_entropy"), "n"] = 499
-    _edit_csv(full_root / "results/main_table/main_table.csv", edit)
+    _edit_main_table(full_root, "qwen", "semantic-entropy subset", "semantic_entropy", "n", 499)
+
+    # the table and its meta agree, so only the two methods' questions differ
+    def edit(data):
+        for row in data["bootstrap"]["qwen semantic-entropy subset"]["estimates"]:
+            if row["method"] == "semantic_entropy":
+                row["n"] = 499
+    _edit_json(full_root / "results/main_table/main_table_meta.json", edit)
     with pytest.raises(ValueError, match="same questions"):
         paper_numbers(full_root)
 

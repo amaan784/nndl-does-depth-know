@@ -2,6 +2,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import sys
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -9,8 +11,9 @@ import pytest
 from ddk.trajectory import scalar_features
 from scripts.error_analysis import (
     RUN, build_candidates, choose_examples, confidence_quartiles, dropped_answer_run, example_tables,
-    feature_records, keep_review_notes, longest_nonfinal_run, plot_examples, review_rows, text_sha256,
+    feature_records, keep_review_notes, longest_nonfinal_run, main, plot_examples, review_rows, text_sha256,
 )
+from precision_fixtures import RUN_NAME, edit_json, write_outputs
 
 # token 2 is the accepted answer of every fixture question and token 5 is a generic opener
 TOKENS = {1: "Answer", 2: "Reference", 3: "Other", 4: "Thing", 5: "The"}
@@ -203,6 +206,44 @@ def test_a_rerun_keeps_the_review_notes(tmp_path):
     assert again.review_note.eq("a note, with a comma").all() and again.review_status.eq("human_confirmed").all()
     with pytest.raises(ValueError, match="other rows"):
         keep_review_notes(rows.iloc[::-1], path)
+
+
+@pytest.mark.parametrize("column", ["extracted_answer", "reference_aliases", "trace_observation"])
+def test_notes_about_an_older_trace_are_not_kept(tmp_path, column):
+    answers, features, scores = many_questions()
+    _, records, _, traj, meta = feature_records(answers, features, scores, answers.question_id.tolist())
+    _, wrong = confidence_quartiles(records[records.correct_strict == 0], traj)
+    rows = review_rows(wrong, traj, meta["variant"])
+    rows["review_note"] = "a note that quotes the trace"
+    rows.to_csv(tmp_path / "reviewed_errors.csv", index=False)
+    changed = rows.copy()
+    changed.loc[changed.index[2], column] = "something else"
+    with pytest.raises(ValueError, match=f"{column} differs"):
+        keep_review_notes(changed, tmp_path / "reviewed_errors.csv")
+
+
+@pytest.mark.parametrize("folder, file, change, message", [
+    ("outputs", "manifest.json", lambda data: data.update(grader_version="v1"), "graded with v1"),
+    ("features", "features_meta.json", lambda data: data["source"].update(model_revision="9" * 40), "differ in model_revision"),
+])
+def test_the_script_refuses_files_that_do_not_belong_together(tmp_path, monkeypatch, folder, file, change, message):
+    root = write_outputs(tmp_path / "outputs_root", precisions=("fp16",))
+    edit_json(root / folder / RUN_NAME.format("fp16") / file, change)
+    monkeypatch.setattr(sys, "argv", ["error_analysis.py", "--outputs-root", str(root), "--out-dir", str(tmp_path / "out")])
+    with pytest.raises(ValueError, match=message):
+        main()
+    assert not (tmp_path / "out").exists()
+
+
+def test_the_script_refuses_risks_from_another_detector(tmp_path, monkeypatch):
+    root = write_outputs(tmp_path / "outputs_root", precisions=("fp16",))
+    path = root / "features" / RUN_NAME.format("fp16") / "heldout_scores.parquet"
+    scores = pd.read_parquet(path)
+    scores["risk"] = scores["risk"] * 0.9
+    scores.to_parquet(path, index=False)
+    monkeypatch.setattr(sys, "argv", ["error_analysis.py", "--outputs-root", str(root), "--out-dir", str(tmp_path / "out")])
+    with pytest.raises(ValueError, match="60 saved risks"):
+        main()
 
 
 def test_the_script_hash_ignores_windows_line_endings(tmp_path):

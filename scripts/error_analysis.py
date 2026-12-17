@@ -93,10 +93,10 @@ def keep_review_notes(rows, path):
     old = pd.read_csv(path, dtype={"question_id": str}, keep_default_na=False)
     if old.review_status.eq("pending").all() and old.review_note.eq("").all():
         return rows
-    same = (old.question_id.tolist() == rows.question_id.tolist()
-            and old.extracted_answer.tolist() == rows.extracted_answer.tolist())
-    if not same:
-        raise ValueError(f"{path} holds review notes about other rows, move it away first")
+    # the notes quote the trace and the accepted answers, so those must be the same too
+    for column in ("question_id", "extracted_answer", "reference_aliases", "trace_observation"):
+        if old[column].tolist() != rows[column].tolist():
+            raise ValueError(f"{path} holds review notes about other rows ({column} differs), move it away first")
     rows = rows.copy()
     rows["review_status"] = old.review_status.to_numpy()
     rows["review_note"] = old.review_note.to_numpy()
@@ -181,14 +181,18 @@ def feature_records(answers, features, scores, expected_ids):
     return a, records, first, traj_cols, meta
 
 
+def wrong_one_token(answer):
+    """an answer of one token that is wrong under the lenient rule too"""
+    return bool(answer.answer_token_end - answer.answer_token_start == 1 and not answer.correct_lenient)
+
+
 def dropped_answer_run(answer, top_tokens, decode):
     """longest run of an accepted one-token answer that a wrong one-token answer replaced
 
     both answers are whole tokens, so the trace compares two complete answers. a generic opener
     such as "The" never counts
     """
-    one_token = answer.answer_token_end - answer.answer_token_start == 1
-    if answer.correct_lenient or not one_token:
+    if not wrong_one_token(answer):
         return (0, None, None)
     return longest_nonfinal_run(top_tokens, accepted_tokens(top_tokens, answer.aliases, decode))
 
@@ -217,7 +221,8 @@ def build_candidates(a, first, layers, traj_cols, decode):
         held_token = decode(trace.top_tokens[start - 1]) if length else ""
         rows.append({"question_id": qid, **scalars, "final_conf": trace.final_confidence,
                      "answer_token_index": int(group.answer_token_index.iloc[0]),
-                     "final_token": decode(trace.top_tokens[-1]), "answer_run_length": length,
+                     "final_token": decode(trace.top_tokens[-1]),
+                     "wrong_one_token": wrong_one_token(a.loc[qid]), "answer_run_length": length,
                      "answer_run_start": start, "answer_run_end": end, "answer_run_token": held_token})
         traces[qid] = trace
     if set(traces) != set(valid.index):
@@ -267,8 +272,11 @@ def plot_examples(cases, layer_rows, destination):
         ax.scatter(match.layer, match.p_final_token, color="black", s=12, label="Top token equals final top")
         ax.axvline(round(row.d * len(t)), color="0.4", linestyle="--", label="Final convergence layer")
         if row.example == "overturned_run":
-            ax.axvspan(row.answer_run_start - .5, row.answer_run_end + .5,
-                       color="0.8", alpha=.6, label=f"Top token is '{row.answer_run_token}', an accepted answer")
+            label = f"Top token is '{row.answer_run_token}', an accepted answer"
+            # every such layer, since the token can come back after its longest run
+            for layer in t.layer[t.top_token == row.answer_run_token]:
+                ax.axvspan(layer - .5, layer + .5, color="0.8", alpha=.6, linewidth=0, label=label)
+                label = None
         ax.set(title=title, ylabel="P(final top token)", xlabel="Layer", ylim=(0, 1.03),
                xlim=(0.5, len(t) + 0.5))
         ax.legend(loc="best", fontsize=8, frameon=False)
@@ -354,6 +362,8 @@ def main():
                  "review_status": "pending human review", "n_review_candidates": len(reviewed),
                  "example_rule": "Longest run of an accepted one-token answer later replaced by a wrong one-token answer, then distinct earliest and latest final convergence",
                  "n_example_candidates": len(candidates),
+                 # the overturned example is drawn from the second count, out of the first
+                 "n_wrong_one_token_answers": int(candidates.wrong_one_token.sum()),
                  "n_dropped_answers": int((candidates.answer_run_length >= 1).sum()), "source_hashes": {
                      p.relative_to(args.outputs_root).as_posix(): sha256(p) for p in paths},
                  "splits_sha256": sha256(args.splits), "script_sha256": text_sha256(Path(__file__)),

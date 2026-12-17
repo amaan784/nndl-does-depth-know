@@ -573,9 +573,9 @@ def _audit_numbers(src: Sources) -> dict[str, str]:
         audit = pd.read_csv(first, keep_default_na=False).set_index("audit_id")
         a = _audit_labels(audit, "label", first.name)
         # a later check may change a label, but the two passes are compared as they were made
-        first_pass = a
-        if "first_pass_label" in audit:
-            first_pass = _audit_labels(audit, "first_pass_label", first.name)
+        if "first_pass_label" not in audit:
+            raise ValueError("data/audit.csv has no first_pass_label column, which the agreement is computed from")
+        first_pass = _audit_labels(audit, "first_pass_label", first.name)
         b = _audit_labels(pd.read_csv(second, keep_default_na=False).set_index("audit_id"), "label", second.name)
         if sorted(a.index) != sorted(b.index):
             raise ValueError("the two audit passes label different rows")
@@ -592,25 +592,34 @@ def _audit_numbers(src: Sources) -> dict[str, str]:
 
 
 def table_problems(table: pd.DataFrame, table_meta: dict) -> list[str]:
-    """the main table and its meta are written together, so every held-out value must agree"""
+    """the main table and its meta are written together, so every value must agree"""
     problems = []
-    for prefix, model in MAIN_TABLE_MODEL.items():
-        held = table[(table["model"] == model) & (table["evaluated_on"] == "held-out")].set_index("method")
+    for model in MAIN_TABLE_MODEL.values():
+        rows = table[table["model"] == model]
         run = table_meta["runs"].get(model, {})
         for column, name in (("selected_feature_set", "feature_set"), ("variant", "variant")):
             # an empty cell gets its own message when the macros are made
-            if set(held[column].dropna()) != {run.get(name)}:
+            if set(rows[column].dropna()) != {run.get(name)}:
                 problems.append(f"the main table's {model} {name} differs from its meta")
-        estimates = {}
-        for row in table_meta["bootstrap"][model]["estimates"]:
-            estimates[row["method"]] = row
-        if set(estimates) != set(held.index):
-            problems.append(f"the main table's {model} methods differ from its meta")
-            continue
-        for method, row in estimates.items():
-            for column, name in (("auroc", "point"), ("auroc_low", "low"), ("auroc_high", "high")):
-                if abs(held.loc[method, column] - row[name]) > 1e-9:
-                    problems.append(f"the main table's {model} {method} {column} differs from its meta")
+
+    value_columns = {"n": "n", "auroc": "point", "auroc_low": "low", "auroc_high": "high"}
+    gap_columns = {"gap_to_reference": "point", "gap_low": "low", "gap_high": "high"}
+    for (model, where), rows in table.groupby(["model", "evaluated_on"]):
+        # the meta names the held-out block by its model alone
+        block = model if where == "held-out" else f"{model} {where}"
+        saved = table_meta["bootstrap"].get(block, {"estimates": [], "differences": []})
+        rows = rows.set_index("method")
+        for part, columns in (("estimates", value_columns), ("differences", gap_columns)):
+            expected = pd.DataFrame(saved[part], columns=["method", *columns.values()]).set_index("method")
+            shown = rows[list(columns)].dropna(how="all")
+            if sorted(expected.index) != sorted(shown.index):
+                problems.append(f"the main table's {block} methods differ from its meta")
+                continue
+            for column, name in columns.items():
+                off = (shown[column] - expected.loc[shown.index, name]).abs()
+                # a missing value is a difference too
+                for method in off.index[~(off <= 1e-9)]:
+                    problems.append(f"the main table's {block} {method} {column} differs from its meta")
     return problems
 
 
@@ -673,6 +682,8 @@ def check_sources(src: Sources) -> None:
             problems.append("the main table was made with another data/splits.csv")
         if (src.results / MAIN_TABLE).exists():
             problems.extend(table_problems(pd.read_csv(src.results / MAIN_TABLE), table_meta))
+        if (src.results / PRECISION_FULL).exists() and not (src.results / PRECISION_META).exists():
+            problems.append("the precision table has no precision_meta.json, so its source is unknown")
         if (src.results / PRECISION_META).exists():
             used = json.loads((src.results / PRECISION_META).read_text())["source_file_sha256"]
             frozen = used.get("frozen/qwen25-1.5b/frozen_config.yaml")

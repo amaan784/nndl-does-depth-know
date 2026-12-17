@@ -156,6 +156,14 @@ def test_full_set_fp16_interval_equals_the_main_table_s_bootstrap():
     assert table.loc["fp16", "auroc_ci_high"] == pytest.approx(expected.estimates["high"].iloc[0])
 
 
+def test_full_set_change_is_paired_by_question():
+    # the same answers and risks again, so a paired change is zero in every draw
+    table = full_set_aurocs({"fp16": scored(1), "int8": scored(1), "int4": scored(3)}, replicates=50)
+    table = table.set_index("precision")
+    assert table.loc["int8", ["auroc_delta", "delta_ci_low", "delta_ci_high"]].tolist() == [0.0, 0.0, 0.0]
+    assert table.loc["int4", "delta_ci_low"] < table.loc["int4", "delta_ci_high"]
+
+
 def test_full_set_lines_questions_up_by_id():
     scores = {"fp16": scored(1), "int8": scored(2), "int4": scored(3)}
     shuffled = dict(scores)
