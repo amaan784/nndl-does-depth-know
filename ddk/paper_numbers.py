@@ -29,6 +29,7 @@ import pandas as pd
 import yaml
 
 from ddk import grading, prompting
+from ddk.audit import LABELS
 
 # Macro prefix, run id prefix, config prefix.
 MODELS = {"Qwen": ("qwen25-1.5b", "qwen"), "Smol": ("smollm2-1.7b", "smollm2")}
@@ -526,7 +527,13 @@ def _audit_numbers(src: Sources) -> dict[str, str]:
 
     first, second = src.path("data", "audit.csv"), src.path("data", "audit_second_pass.csv")
     if first.exists() and second.exists() and summary_path.exists():
-        a = pd.read_csv(first, keep_default_na=False).set_index("audit_id")["label"]
+        audit = pd.read_csv(first, keep_default_na=False).set_index("audit_id")
+        a = audit["label"]
+        # a later check may change a label, but the two passes are compared as they were made
+        first_pass = audit["first_pass_label"] if "first_pass_label" in audit else a
+        unlabeled = first_pass.index[~first_pass.isin(LABELS)].tolist()
+        if unlabeled:
+            raise ValueError(f"data/audit.csv has no valid first-pass label for {unlabeled[:5]}")
         b = pd.read_csv(second, keep_default_na=False).set_index("audit_id")["label"]
         if sorted(a.index) != sorted(b.index):
             raise ValueError("the two audit passes label different rows")
@@ -534,8 +541,8 @@ def _audit_numbers(src: Sources) -> dict[str, str]:
         summary = json.loads(summary_path.read_text())
         if a.value_counts().to_dict() != {k: v for k, v in summary["labels"].items() if v}:
             raise ValueError("data/audit.csv labels do not match audit_summary.json, run scripts/audit.py summarize")
-        out["AuditPassAgree"] = count(int((a == b).sum()))
-        out["AuditPassKappa"] = dec(cohen_kappa(a.tolist(), b.tolist()), 2)
+        out["AuditPassAgree"] = count(int((first_pass == b).sum()))
+        out["AuditPassKappa"] = dec(cohen_kappa(first_pass.tolist(), b.tolist()), 2)
     else:
         out["AuditPassAgree"] = pending("second audit pass")
         out["AuditPassKappa"] = pending("second audit pass")

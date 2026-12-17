@@ -334,8 +334,31 @@ def test_second_pass_covers_the_audit_and_agrees_as_documented():
     assert sorted(second.index) == sorted(audit.index) and second.index.is_unique
     assert set(second["label"]) <= set(LABELS)
     assert second["reason"].str.strip().ne("").all()
-    differ = audit.index[audit["label"] != second["label"].reindex(audit.index)]
+    # label may change after a check, first_pass_label never does
+    differ = audit.index[audit["first_pass_label"] != second["label"].reindex(audit.index)]
     assert sorted(differ) == ["a003", "a011", "a041"]
+
+
+def test_blind_check_agrees_as_documented():
+    audit = pd.read_csv(ROOT / "data" / "audit.csv", keep_default_na=False).set_index("audit_id")
+    second = pd.read_csv(ROOT / "data" / "audit_second_pass.csv", keep_default_na=False).set_index("audit_id")
+    blind = pd.read_csv(ROOT / "data" / "audit_blind_check.csv", keep_default_na=False).set_index("audit_id")
+    assert blind.index.is_unique and set(blind["label"]) <= set(LABELS)
+    assert blind["reason"].str.strip().ne("").all()
+    checked = audit.loc[blind.index]
+    assert (checked["model"] == blind["model"]).all()
+    # every row the first pass did not call a clear error, and six that it did
+    not_clear = audit.index[audit["first_pass_label"] != "clear_error"]
+    assert set(not_clear) <= set(blind.index)
+    assert len(not_clear) == 16 and len(blind) == 22
+    assert sorted(blind.index[blind["label"] != checked["first_pass_label"]]) == ["a003", "a041", "a074"]
+    assert sorted(blind.index[blind["label"] != second["label"].reindex(blind.index)]) == ["a011", "a074"]
+
+
+def test_the_first_pass_column_does_not_change_the_summary():
+    meta = json.loads((ROOT / "data" / "audit_sample.json").read_text())
+    audit = pd.read_csv(ROOT / "data" / "audit.csv", keep_default_na=False)
+    assert summarize(audit, meta) == summarize(audit.drop(columns="first_pass_label"), meta)
 
 
 @pytest.mark.skipif(not (ROOT / "data" / "audit_summary.json").exists(), reason="audit not summarized yet")

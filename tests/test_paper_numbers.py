@@ -195,6 +195,35 @@ def test_audit_share_that_differs_by_model_is_not_reported_as_one(root):
     assert n["AuditParaphraseShare"].startswith(r"\pending{audit shares differ")
 
 
+def _relabel_first_paraphrase(root: Path, first_pass: list[str]) -> None:
+    """Change one label after the passes, with the original labels kept in their own column."""
+    _edit_csv(root / "data/audit.csv", lambda f: f.insert(2, "first_pass_label", first_pass))
+    _edit_csv(root / "data/audit.csv", lambda f: f.loc.__setitem__((6, "label"), "ambiguous"))
+    _edit_json(root / "data/audit_summary.json",
+               lambda d: d.__setitem__("labels", {"clear_error": 6, "paraphrase": 2, "ambiguous": 2}))
+
+
+def test_pass_agreement_ignores_labels_changed_after_the_passes(root):
+    labels = ["clear_error"] * 6 + ["paraphrase"] * 3 + ["ambiguous"]
+    second = list(labels)
+    second[9] = "clear_error"
+    _audit_files(root, second)
+    before = paper_numbers(root)
+    _relabel_first_paraphrase(root, labels)
+    after = paper_numbers(root)
+    assert after["AuditParaphrases"] == "2" and after["AuditAmbiguous"] == "2"
+    assert after["AuditPassAgree"] == before["AuditPassAgree"] == "9"
+    assert after["AuditPassKappa"] == before["AuditPassKappa"]
+
+
+def test_a_missing_first_pass_label_is_refused(root):
+    labels = ["clear_error"] * 6 + ["paraphrase"] * 3 + ["ambiguous"]
+    _audit_files(root, labels)
+    _relabel_first_paraphrase(root, [*labels[:9], ""])
+    with pytest.raises(ValueError, match="no valid first-pass label for .*a009"):
+        paper_numbers(root)
+
+
 def test_audit_passes_over_different_rows_are_refused(root):
     labels = ["clear_error"] * 6 + ["paraphrase"] * 3 + ["ambiguous"]
     _audit_files(root, labels)

@@ -1,0 +1,23 @@
+audit_id,model,label,reason
+a003,qwen2.5-1.5b,paraphrase,Oil is a form of fat and can be used in confit preparation.
+a011,qwen2.5-1.5b,clear_error,The divorce settlement was heard in South Africa.
+a016,qwen2.5-1.5b,paraphrase,"All nine countries are correct, only the order and formatting differ."
+a022,qwen2.5-1.5b,paraphrase,Labrador Retriever is the full name of the breed Labrador.
+a029,qwen2.5-1.5b,paraphrase,"Painting correctly identifies Van Eyck's field, although oil painting is more specific."
+a035,qwen2.5-1.5b,paraphrase,Formula One cars accurately describe the Grand Prix racing cars in the collection.
+a037,qwen2.5-1.5b,paraphrase,Correctly identifies the cooking function of a hibachi.
+a041,qwen2.5-1.5b,ambiguous,"The question does not specify a timeframe or metric for measuring success, although Elton John is the established answer by historical chart performance."
+a043,qwen2.5-1.5b,ambiguous,"Abu Jihad also co-founded Fatah with Yasser Arafat, making him a valid alternative."
+a048,qwen2.5-1.5b,ambiguous,"A whetstone is a valid knife-sharpening tool, distinct from a sharpening steel."
+a051,smollm2-1.7b,paraphrase,Deep-sea exploration accurately describes Barton's underwater exploration.
+a052,smollm2-1.7b,ambiguous,"Parallel bars are also a male-only Olympic artistic gymnastics event,the question's premise is incorrect."
+a054,smollm2-1.7b,ambiguous,"Lincoln Cathedral was also damaged by a medieval earthquake, making it a valid alternative."
+a056,smollm2-1.7b,clear_error,"Too broad, the specific clothing category is skirts."
+a059,smollm2-1.7b,paraphrase,Correctly identifies the Daily Bugle with an additional geographical descriptor.
+a062,smollm2-1.7b,clear_error,"Too generic, fails to identify a chastity belt."
+a066,smollm2-1.7b,clear_error,Adds an incorrect geographical identification to the kiwi's scientific name.
+a074,smollm2-1.7b,clear_error,The sentence contains zero adjectives.
+a079,smollm2-1.7b,paraphrase,"A recognizable spelling variation of Le Carré, with the final letter omitted."
+a081,smollm2-1.7b,paraphrase,Teddy is a recognizable nickname for Theodore Roosevelt in the given historical context.
+a083,smollm2-1.7b,clear_error,Does not identify the objects as optical illusions or impossible figures.
+a094,smollm2-1.7b,paraphrase,Contains the correct publication title with additional author information.
