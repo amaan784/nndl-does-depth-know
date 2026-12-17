@@ -1,0 +1,19 @@
+{
+  "dataset": "google-research-datasets/nq_open",
+  "subset": "nq_open",
+  "dataset_revision": "5dd9790a83002ad084ddeb7c420dc716852c6f28",
+  "source_split": "validation",
+  "source_rows": 3610,
+  "questions": 3606,
+  "left_out": {
+    "ungradable": [
+      "nq_0290",
+      "nq_0363"
+    ],
+    "in_triviaqa_splits": {
+      "nq_1611": "sfq_24670",
+      "nq_2267": "sfq_2443"
+    }
+  },
+  "triviaqa_splits_sha256": "8289957a9b17de79bc650af4ccefb7d40a3d429dfa0e2b65da7293aab5362b4c"
+}
