@@ -119,6 +119,10 @@ def validate(df: pd.DataFrame, meta: dict | None = None) -> list[str]:
     if meta is not None and sample_hash(df) != meta.get("sample_sha256"):
         problems.append("rows differ from the seeded sample in audit_sample.json")
     problems += [f"{a}: label {l!r} not in {LABELS}" for a, l in zip(df["audit_id"], df["label"]) if _norm_label(l) not in LABELS]
+    if "first_pass_label" in df:
+        for audit_id, label in zip(df["audit_id"], df["first_pass_label"]):
+            if _norm_label(label) not in LABELS:
+                problems.append(f"{audit_id}: first_pass_label {label!r} not in {LABELS}")
     problems += [f"{a}: no reason" for a, r in zip(df["audit_id"], df["reason"].fillna("").astype(str)) if not r.strip()]
     for a, j in zip(df["audit_id"], df["aliases_json"]):
         try:

@@ -163,10 +163,11 @@ def _audit_files(root: Path, second_labels: list[str], qwen_k: int = 5) -> None:
     pd.DataFrame({"audit_id": ids[::-1], "label": second_labels[::-1]}).to_csv(
         root / "data/audit_second_pass.csv", index=False)
     share = {"k": 5, "n": 50, "rate": 0.1, "wilson95": [0.0435, 0.2136]}
+    qwen_share = {**share, "k": qwen_k, "rate": qwen_k / 50}
     summary = {
         "n": 10,
         "labels": {"clear_error": 6, "paraphrase": 3, "ambiguous": 1},
-        "per_model": {"qwen2.5-1.5b": {"paraphrase_share": {**share, "k": qwen_k}},
+        "per_model": {"qwen2.5-1.5b": {"paraphrase_share": qwen_share},
                       "smollm2-1.7b": {"paraphrase_share": share}},
         "lenient_credited_by_label": {"clear_error": 1, "paraphrase": 3, "ambiguous": 0},
     }
@@ -192,7 +193,27 @@ def test_audit_share_that_differs_by_model_is_not_reported_as_one(root):
     labels = ["clear_error"] * 6 + ["paraphrase"] * 3 + ["ambiguous"]
     _audit_files(root, labels, qwen_k=6)
     n = paper_numbers(root)
-    assert n["AuditParaphraseShare"].startswith(r"\pending{audit shares differ")
+    for name in ("AuditParaphraseShare", "AuditParaphraseLow", "AuditParaphraseHigh", "AuditParaphrasePerModel"):
+        assert n[name].startswith(r"\pending{audit shares differ"), name
+    # the numbers that do not need one share for both models still print
+    assert n["AuditN"] == "10" and n["AuditClearErrors"] == "6" and n["AuditLenientParaphrases"] == "3"
+    assert n["QwenAuditParaphraseCount"] == "6 of 50" and n["SmolAuditParaphraseCount"] == "5 of 50"
+    assert n["QwenAuditParaphraseShare"] == r"12\%" and n["SmolAuditParaphraseShare"] == r"10\%"
+
+
+def test_audit_labels_are_read_like_summarize_reads_them(root):
+    labels = ["clear_error"] * 6 + ["paraphrase"] * 3 + ["ambiguous"]
+    _audit_files(root, ["Clear Error", *labels[1:]])
+    _edit_csv(root / "data/audit.csv", lambda f: f.loc.__setitem__((6, "label"), "Paraphrase "))
+    n = paper_numbers(root)
+    assert n["AuditPassAgree"] == "10" and n["AuditPassKappa"] == "1.00"
+
+
+def test_a_typo_in_the_second_pass_is_refused(root):
+    labels = ["clear_error"] * 6 + ["paraphrase"] * 3 + ["ambiguous"]
+    _audit_files(root, ["cler_error", *labels[1:]])
+    with pytest.raises(ValueError, match="audit_second_pass.csv has no valid label for .*a000"):
+        paper_numbers(root)
 
 
 def _relabel_first_paraphrase(root: Path, first_pass: list[str]) -> None:
@@ -220,7 +241,7 @@ def test_a_missing_first_pass_label_is_refused(root):
     labels = ["clear_error"] * 6 + ["paraphrase"] * 3 + ["ambiguous"]
     _audit_files(root, labels)
     _relabel_first_paraphrase(root, [*labels[:9], ""])
-    with pytest.raises(ValueError, match="no valid first-pass label for .*a009"):
+    with pytest.raises(ValueError, match="no valid first_pass_label for .*a009"):
         paper_numbers(root)
 
 
@@ -328,13 +349,28 @@ def test_collect_writes_nothing_when_a_source_is_missing(tmp_path):
 
 # --- the committed file and the command ----------------------------------------
 
-def test_repo_results_give_every_number_but_the_audit():
-    """With results/ in git only the audit may wait, since its summary is still on amaan/audit."""
+def test_repo_results_give_every_number():
+    """only the single audit share may wait, and only while the two models' shares differ"""
     numbers = paper_numbers(ROOT)
-    waiting = sorted(n for n, v in numbers.items() if v.startswith("\\pending{"))
-    assert all(n.startswith("Audit") for n in waiting), waiting
-    if all((ROOT / "data" / f).exists() for f in ("audit_summary.json", "audit_second_pass.csv")):
+    waiting = []
+    for name in sorted(numbers):
+        if numbers[name].startswith("\\pending{"):
+            waiting.append(name)
+    if numbers["QwenAuditParaphraseCount"] == numbers["SmolAuditParaphraseCount"]:
         assert waiting == []
+    else:
+        assert waiting == ["AuditParaphraseHigh", "AuditParaphraseLow", "AuditParaphrasePerModel", "AuditParaphraseShare"]
+
+
+def test_the_write_command_counts_only_waiting_macros(tmp_path, capsys):
+    from scripts.paper_numbers import main
+
+    numbers = paper_numbers(ROOT)
+    waiting = 0
+    for value in numbers.values():
+        waiting += value.startswith("\\pending{")
+    assert main(["write", "--out", str(tmp_path / "numbers.tex")]) == 0
+    assert f"({len(numbers)} macros, {waiting} pending)" in capsys.readouterr().out
 
 
 def test_render_is_sorted_and_defines_each_macro_once():
@@ -387,6 +423,8 @@ PINNED = {
     "QwenAccTest": r"32.5\%", "SmolAccTest": r"29.6\%", "QwenAccFit": r"30.5\%", "SmolAccVal": r"29.4\%",
     "MaxLensLogitDiff": "0.031", "MaxGenLogprobDiff": "0.076", "CodeCommit": "8c374ff", "Accelerator": "NVIDIA L4",
     "FirstContentLaterLow": r"4\%", "FirstContentLaterHigh": r"7\%",
+    # the two audit passes as they were made, whatever a later check changes
+    "AuditN": "100", "AuditPassAgree": "97", "AuditPassKappa": "0.90",
     # data and configs
     "NumTest": "3{,}000", "PoolValidation": "9{,}958", "QwenRevision": "989aa79", "SmolRevision": "31b70e2",
 }

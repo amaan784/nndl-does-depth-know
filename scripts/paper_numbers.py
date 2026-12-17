@@ -50,7 +50,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(text)
-    pending = text.count("\\pending{")
+    # the header comment names the macro once too
+    pending = text.count("}{\\pending{")
     print(f"wrote {args.out} ({text.count(chr(92) + 'newcommand')} macros, {pending} pending)")
     return 0
 

@@ -355,6 +355,14 @@ def test_blind_check_agrees_as_documented():
     assert sorted(blind.index[blind["label"] != second["label"].reindex(blind.index)]) == ["a011", "a074"]
 
 
+def test_an_invalid_first_pass_label_is_reported():
+    audit = pd.read_csv(ROOT / "data" / "audit.csv", keep_default_na=False)
+    assert validate(audit) == []
+    audit.loc[3, "first_pass_label"] = ""
+    problems = validate(audit)
+    assert len(problems) == 1 and "first_pass_label" in problems[0] and audit.loc[3, "audit_id"] in problems[0]
+
+
 def test_the_first_pass_column_does_not_change_the_summary():
     meta = json.loads((ROOT / "data" / "audit_sample.json").read_text())
     audit = pd.read_csv(ROOT / "data" / "audit.csv", keep_default_na=False)
