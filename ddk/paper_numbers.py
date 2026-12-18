@@ -930,7 +930,7 @@ def _more_precision_numbers(src: Sources) -> dict[str, str]:
         return {n: pending("precision results") for n in names}
     full = pd.read_csv(full_path).set_index("precision")
     matched = pd.read_csv(matched_path).set_index("precision")
-    if matched["matched_n"].nunique() != 1:
+    if matched["matched_n"].nunique() != 1 or matched["matched_correct"].nunique() != 1:
         raise ValueError(f"{matched_path}: the precisions are compared on different matched questions")
     base = matched.loc["fp16"]
     if base["matched_correct"] + base["matched_wrong"] != base["matched_n"]:
@@ -972,6 +972,10 @@ def _layer_addition_numbers(src: Sources) -> dict[str, str]:
     expected = len(LAYER_ADDITIONS) * len(MAIN_TABLE_MODEL) * len(HELD_OUT_SETS)
     if len(main) != expected:
         raise ValueError(f"{path}: expected {expected} strict fixed-penalty layer additions, found {len(main)}")
+    # two grades and two ways of setting the penalty
+    if len(added) != 4 * expected:
+        raise ValueError(f"{path}: expected {4 * expected} layer additions over every grade and penalty rule, "
+                         f"found {len(added)}")
     out = {}
     for name, rows in (("LayerAdd", main), ("LayerAddAll", added)):
         out[f"{name}N"] = count(len(rows))
@@ -983,31 +987,37 @@ def _layer_addition_numbers(src: Sources) -> dict[str, str]:
 def _error_numbers(src: Sources) -> dict[str, str]:
     """Qwen's wrong test answers by confidence quartile, the three example traces and the reviewed cases."""
     names = ["ErrN", "ErrLowConfMax", "ErrHighConfMin", "ErrLowD", "ErrHighD", "ErrLowF", "ErrHighF", "ErrLowRisk",
-             "ErrHighRisk", "ErrReviewN", "ExEarlyLayer", "ExEarlyConf", "ExLateF", "ExLateConf", "ExOverturnStart",
+             "ErrHighRisk", "ErrReviewCandidates", "ErrReviewHumanPending", "ExEarlyLayer", "ExEarlyConf", "ExLateF", "ExLateConf", "ExOverturnStart",
              "ExOverturnEnd", "ExOverturnConf"]
-    paths = [src.results / p for p in (ERROR_QUARTILES, ERROR_CASES, ERROR_META, ERROR_REVIEW)]
+    paths = [src.results / p for p in (ERROR_QUARTILES, ERROR_CASES, ERROR_META, ERROR_REVIEW, MAIN_TABLE,
+                                       MAIN_TABLE_META)]
+    # the main table is what the analysis is checked against, so without it nothing is filled
     if not all(p.exists() for p in paths):
         return {n: pending("error analysis") for n in names}
-    quartiles_path, cases_path, meta_path, review_path = paths
+    quartiles_path, cases_path, meta_path, review_path = paths[:4]
     meta = json.loads(meta_path.read_text())
     config = yaml.safe_load(src.path("configs", "qwen_fp16_test.yaml").read_text())
     if meta["model"] != config["model"]["name"].split("/")[-1] or meta["grading"] != "correct_strict":
         raise ValueError(f"{meta_path}: the error analysis is not of the Qwen test answers under the strict grade")
-    if (src.results / MAIN_TABLE_META).exists():
-        frozen = json.loads((src.results / MAIN_TABLE_META).read_text())["runs"][MAIN_TABLE_MODEL["Qwen"]]
-        if (meta["variant"], meta["feature_set"]) != (frozen["variant"], frozen["feature_set"]):
-            raise ValueError(f"{meta_path}: the error analysis scored another detector than the main table's")
-    if (src.results / MAIN_TABLE).exists():
-        table = pd.read_csv(src.results / MAIN_TABLE)
-        wrong = table[(table["model"] == MAIN_TABLE_MODEL["Qwen"]) & (table["evaluated_on"] == "held-out")
-                      & (table["method"] == "selected")]["n_wrong"]
-        if set(wrong) != {meta["n_wrong_total"]}:
-            raise ValueError(f"{meta_path}: {meta['n_wrong_total']} wrong answers, the main table has {sorted(set(wrong))}")
+    frozen = json.loads((src.results / MAIN_TABLE_META).read_text())["runs"][MAIN_TABLE_MODEL["Qwen"]]
+    if (meta["variant"], meta["feature_set"]) != (frozen["variant"], frozen["feature_set"]):
+        raise ValueError(f"{meta_path}: the error analysis scored another detector than the main table's")
+    table = pd.read_csv(src.results / MAIN_TABLE)
+    wrong = table[(table["model"] == MAIN_TABLE_MODEL["Qwen"]) & (table["evaluated_on"] == "held-out")
+                  & (table["method"] == "selected")]["n_wrong"]
+    if set(wrong) != {meta["n_wrong_total"]}:
+        raise ValueError(f"{meta_path}: {meta['n_wrong_total']} wrong answers, the main table has {sorted(set(wrong))}")
+    # the quartile means describe the eligible answers, which the text calls every wrong answer
+    if meta["n_wrong_eligible"] != meta["n_wrong_total"]:
+        raise ValueError(f"{meta_path}: only {meta['n_wrong_eligible']} of {meta['n_wrong_total']} wrong answers "
+                         "are in the quartiles")
 
     quartiles = pd.read_csv(quartiles_path).set_index("quartile").sort_index()
     if list(quartiles.index) != [1, 2, 3, 4] or quartiles["n"].sum() != meta["n_wrong_eligible"]:
         raise ValueError(f"{quartiles_path}: four quartiles must hold every eligible wrong answer")
-    if not (quartiles["confidence_min"].is_monotonic_increasing and quartiles["confidence_max"].is_monotonic_increasing):
+    # a sorted list split into bins, so each bin ends where the next one starts or below
+    if ((quartiles["confidence_min"] > quartiles["confidence_max"]).any()
+            or (quartiles["confidence_max"].iloc[:-1].to_numpy() > quartiles["confidence_min"].iloc[1:].to_numpy()).any()):
         raise ValueError(f"{quartiles_path}: the quartiles are not in order of confidence")
     low, high = quartiles.loc[1], quartiles.loc[4]
 
@@ -1025,7 +1035,7 @@ def _error_numbers(src: Sources) -> dict[str, str]:
     if abs(early_layer - round(early_layer)) > 1e-6:
         raise ValueError(f"{cases_path}: the early example's depth is not a whole layer of {layers}")
     late, overturned = cases.loc["late_convergence"], cases.loc["overturned_run"]
-    if not 1 <= overturned["answer_run_start"] <= overturned["answer_run_end"] <= layers:
+    if not 1 <= overturned["answer_run_start"] <= overturned["answer_run_end"] <= layers:  # NaN fails too
         raise ValueError(f"{cases_path}: the overturned example's run is not within the {layers} layers")
     return {
         "ErrN": count(meta["n_wrong_total"]),
@@ -1037,7 +1047,9 @@ def _error_numbers(src: Sources) -> dict[str, str]:
         "ErrHighF": dec(high["mean_f"], 1),
         "ErrLowRisk": dec(low["mean_risk"], 2),
         "ErrHighRisk": dec(high["mean_risk"], 2),
-        "ErrReviewN": count(len(review)),
+        "ErrReviewCandidates": count(len(review)),
+        # the notes are a language model's until a person checks them, and the text has to say how many are
+        "ErrReviewHumanPending": count(int(review["review_status"].str.contains("human_pending").sum())),
         "ExEarlyLayer": count(round(early_layer)),
         "ExEarlyConf": dec(cases.loc["early_convergence", "final_conf"], 2),
         "ExLateF": count(float(late["f"])),

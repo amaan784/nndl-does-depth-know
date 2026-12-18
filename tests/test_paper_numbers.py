@@ -433,7 +433,7 @@ PINNED = {
     "LayerAddAllN": "48", "LayerAddAllGains": "2", "LayerAddAllLosses": "5",
     # error analysis of Qwen's wrong test answers
     "ErrN": "2{,}025", "ErrLowConfMax": "0.50", "ErrHighConfMin": "0.79", "ErrLowD": "0.94", "ErrHighD": "0.81",
-    "ErrLowF": "9.7", "ErrHighF": "8.4", "ErrLowRisk": "0.96", "ErrHighRisk": "0.54", "ErrReviewN": "20",
+    "ErrLowF": "9.7", "ErrHighF": "8.4", "ErrLowRisk": "0.96", "ErrHighRisk": "0.54", "ErrReviewCandidates": "20", "ErrReviewHumanPending": "20",
     "ExEarlyLayer": "2", "ExEarlyConf": "0.99", "ExLateF": "24", "ExLateConf": "0.18",
     "ExOverturnStart": "21", "ExOverturnEnd": "25", "ExOverturnConf": "0.51",
     # Natural Questions transfer: the selected row's gain over confidence, its interval, count and accuracy
@@ -922,6 +922,7 @@ def test_bootstrap_the_text_cannot_state_is_refused(full_root, edit, message):
     (MATCHED, lambda f: f.loc.__setitem__((f["precision"] == "fp16", "matched_wrong"), 600), "do not add up"),
     (MATCHED, lambda f: f.loc.__setitem__((f["precision"] == "int8", "matched_n"), 1377), "different matched questions"),
     (FULL, lambda f: f.loc.__setitem__((f["precision"] == "int4", "same_answer_as_fp16_n"), 1400), "does not fit its count"),
+    (MATCHED, lambda f: f.loc.__setitem__((f["precision"] == "int4", "matched_correct"), 600), "different matched questions"),
 ])
 def test_inconsistent_precision_tables_are_refused(full_root, path, edit, message):
     _edit_csv(full_root / path, edit)
@@ -936,28 +937,58 @@ def _layer_addition(f: pd.DataFrame, **where) -> pd.Series:
     return rows
 
 
-def test_layer_addition_outside_its_interval_is_refused(full_root):
-    def edit(f):
-        hit = _layer_addition(f, model="qwen", evaluated_on="held-out", label="correct_strict", l2_rule="fixed")
-        f.loc[f.index[hit][0], "output_gap_low"] = 0.5
-    _edit_csv(full_root / OUTPUT, edit)
-    with pytest.raises(ValueError, match="interval"):
-        paper_numbers(full_root)
+def _layer_numbers(root: Path) -> dict[str, str]:
+    # called directly, since the output baseline's own checks see an edited gap before this block does
+    return paper._layer_addition_numbers(paper.Sources(root))
 
 
 def test_layer_additions_count_clear_gains_and_losses(full_root):
-    # one strict fixed-penalty addition made a clear gain, which the count must pick up
     def edit(f):
         hit = _layer_addition(f, model="smollm2", evaluated_on="held-out", label="correct_strict", l2_rule="fixed",
                               method="output_plus_entropy")
         f.loc[hit, ["gap_to_output", "output_gap_low", "output_gap_high"]] = [0.02, 0.01, 0.03]
     _edit_csv(full_root / OUTPUT, edit)
-    try:
-        n = paper_numbers(full_root)
-    except ValueError as e:  # the output baseline's own checks may see the changed gap first
-        assert "gap" in str(e)
-        return
-    assert n["LayerAddGains"] == "1"
+    n = _layer_numbers(full_root)
+    assert (n["LayerAddN"], n["LayerAddGains"], n["LayerAddLosses"]) == ("12", "1", "2")
+    assert (n["LayerAddAllN"], n["LayerAddAllGains"]) == ("48", "3")
+
+
+@pytest.mark.parametrize("edit, message", [
+    (lambda f: f.loc.__setitem__((f.index[_layer_addition(f, evaluated_on="held-out")][0], "output_gap_low"), 0.5), "outside its interval"),
+    (lambda f: f.loc.__setitem__((f.index[_layer_addition(f, evaluated_on="held-out")][0], "output_gap_high"), float("nan")), "no gap"),
+    # a strict fixed-penalty row is lost
+    (lambda f: f.drop(f.index[_layer_addition(f, label="correct_strict", l2_rule="fixed", evaluated_on="held-out")][0], inplace=True),
+     "expected 12 strict fixed-penalty layer additions, found 11"),
+    # a lenient validation-rule row is lost, which the strict count cannot see
+    (lambda f: f.drop(f.index[_layer_addition(f, label="correct_lenient", l2_rule="validation",
+                                              evaluated_on="natural questions")][0], inplace=True),
+     "expected 48 layer additions over every grade and penalty rule, found 47"),
+])
+def test_inconsistent_layer_additions_are_refused(full_root, edit, message):
+    _edit_csv(full_root / OUTPUT, edit)
+    with pytest.raises(ValueError, match=message):
+        _layer_numbers(full_root)
+
+
+def test_repeated_layer_addition_is_refused(full_root):
+    path = full_root / OUTPUT
+    table = pd.read_csv(path)
+    pd.concat([table, table[_layer_addition(table, evaluated_on="held-out")].head(1)]).to_csv(path, index=False)
+    with pytest.raises(ValueError, match="appears twice"):
+        _layer_numbers(full_root)
+
+
+def test_missing_main_table_row_is_refused(full_root):
+    path = full_root / "results/main_table/main_table.csv"
+    table = pd.read_csv(path)
+    table[~((table["model"] == "qwen") & (table["method"] == "f"))].to_csv(path, index=False)
+    with pytest.raises(ValueError, match="expected one held-out qwen f row, found 0"):
+        paper._more_table_numbers(paper.Sources(full_root))
+
+
+def test_error_numbers_wait_for_the_main_table(full_root):
+    (full_root / MAIN_META).unlink()
+    assert paper._error_numbers(paper.Sources(full_root))["ErrN"].startswith(r"\pending{")
 
 
 @pytest.mark.parametrize("name, edit, message", [
@@ -967,6 +998,10 @@ def test_layer_additions_count_clear_gains_and_losses(full_root):
     ("example_cases.csv", lambda f: f.loc.__setitem__((f["example"] == "late_convergence", "example"), "other"), "missing"),
     ("example_cases.csv", lambda f: f.loc.__setitem__((f["example"] == "overturned_run", "answer_run_end"), 40),
      "within the 28 layers"),
+    ("example_cases.csv", lambda f: f.loc.__setitem__((f["example"] == "overturned_run", "answer_run_start"),
+                                                      float("nan")), "within the 28 layers"),
+    # quartiles that overlap, though each bound on its own still rises
+    ("error_quartiles.csv", lambda f: f.loc.__setitem__((0, "confidence_max"), 0.6), "not in order"),
     ("reviewed_errors.csv", lambda f: f.loc.__setitem__((1, "question_id"), f.loc[0, "question_id"]), "reviewed cases"),
 ])
 def test_inconsistent_error_analysis_is_refused(full_root, name, edit, message):
@@ -980,6 +1015,7 @@ def test_inconsistent_error_analysis_is_refused(full_root, name, edit, message):
     (lambda d: d.__setitem__("n_wrong_total", 2000), "the main table has"),
     (lambda d: d.__setitem__("grading", "correct_lenient"), "strict grade"),
     (lambda d: d.__setitem__("model", "SmolLM2-1.7B-Instruct"), "Qwen test answers"),
+    (lambda d: d.__setitem__("n_wrong_eligible", 1995), "only 1995 of 2025"),
 ])
 def test_error_analysis_of_other_answers_is_refused(full_root, edit, message):
     _edit_json(full_root / ERRORS / "error_analysis_meta.json", edit)
