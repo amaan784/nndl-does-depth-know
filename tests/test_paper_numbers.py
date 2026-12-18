@@ -473,7 +473,9 @@ PINNED = {
     "QwenSelTwoGapHigh": "+0.010",
     # area under the risk-coverage curve, lower is better
     "QwenConfAURC": "0.440", "QwenSelAURC": "0.432", "QwenOutAURC": "0.425", "SmolConfAURC": "0.481",
-    "SmolSelAURC": "0.479", "SmolOutAURC": "0.465", "QwenNQSelAURC": "0.776", "SmolNQSelAURC": "0.799", "SmolNQConfAURC": "0.794",
+    "SmolSelAURC": "0.479", "SmolOutAURC": "0.465", "QwenNQSelAURC": "0.776", "QwenNQConfAURC": "0.784",
+    "QwenNQOutAURC": "0.774",
+    "SmolNQOutAURC": "0.786", "SmolNQSelAURC": "0.799", "SmolNQConfAURC": "0.794",
     # every layer but the last, and its gap to final confidence
     "QwenEarlyAUROC": "0.769", "SmolNQEarlyAUROC": "0.713", "QwenEarlyConfGap": r"\ensuremath{-}0.035",
     "QwenNQEarlyConfGapHigh": "+0.029", "SmolEarlyConfGapLow": r"\ensuremath{-}0.075",
@@ -629,6 +631,9 @@ def test_the_output_baseline_numbers_wait_for_its_table(full_root):
     waiting = paper_numbers(full_root)
     assert set(waiting) == set(full)
     assert waiting["QwenOutAUROC"].startswith(r"\pending{") and waiting["QwenSelAUROC"] == "0.835"
+    # the aurc of every method waits too, even where the main table has one
+    for name in ("QwenConfAURC", "QwenSelAURC", "SmolNQOutAURC"):
+        assert waiting[name].startswith(r"\pending{")
 
 
 def test_config_revision_change_after_collect_is_refused(full_root):
