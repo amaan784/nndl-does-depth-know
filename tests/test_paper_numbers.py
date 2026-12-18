@@ -13,7 +13,7 @@ import pytest
 import yaml
 
 from ddk import paper_numbers as paper
-from ddk.paper_numbers import cohen_kappa, collect, count, dec, latex_text, paper_numbers, pct, render, signed, summarize_run
+from ddk.paper_numbers import MAIN_TABLE_MODEL, cohen_kappa, collect, count, dec, latex_text, paper_numbers, pct, render, signed, summarize_run
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -471,6 +471,11 @@ PINNED = {
     "QwenShortAUROC": "0.832", "QwenNQSelShortGap": "+0.042", "QwenNQSelShortGapLow": "+0.028",
     "SmolSelShortGapLow": r"\ensuremath{-}0.005", "SmolNQSelTwoGap": r"\ensuremath{-}0.023",
     "QwenSelTwoGapHigh": "+0.010",
+    # area under the risk-coverage curve, lower is better
+    "QwenConfAURC": "0.440", "QwenSelAURC": "0.432", "QwenOutAURC": "0.425", "SmolConfAURC": "0.481",
+    "SmolSelAURC": "0.479", "SmolOutAURC": "0.465", "QwenNQSelAURC": "0.776", "QwenNQConfAURC": "0.784",
+    "QwenNQOutAURC": "0.774",
+    "SmolNQOutAURC": "0.786", "SmolNQSelAURC": "0.799", "SmolNQConfAURC": "0.794",
     # every layer but the last, and its gap to final confidence
     "QwenEarlyAUROC": "0.769", "SmolNQEarlyAUROC": "0.713", "QwenEarlyConfGap": r"\ensuremath{-}0.035",
     "QwenNQEarlyConfGapHigh": "+0.029", "SmolEarlyConfGapLow": r"\ensuremath{-}0.075",
@@ -489,6 +494,17 @@ PINNED = {
     # data and configs
     "NumTest": "3{,}000", "PoolValidation": "9{,}958", "QwenRevision": "989aa79", "SmolRevision": "31b70e2",
 }
+
+
+def test_the_aurc_values_match_the_main_table():
+    numbers = paper_numbers(ROOT)
+    table = pd.read_csv(ROOT / "results/main_table/main_table.csv")
+    table = table[table["evaluated_on"] == "held-out"].set_index(["model", "method"])
+    for prefix, model in MAIN_TABLE_MODEL.items():
+        for key, method in (("Conf", "confidence"), ("Sel", "selected")):
+            assert numbers[f"{prefix}{key}AURC"] == f"{table.loc[(model, method), 'aurc']:.3f}"
+        # lower is better, and the output baseline is ahead here too
+        assert float(numbers[f"{prefix}OutAURC"]) < float(numbers[f"{prefix}SelAURC"])
 
 
 def test_values_pinned_to_the_committed_results():
@@ -615,6 +631,9 @@ def test_the_output_baseline_numbers_wait_for_its_table(full_root):
     waiting = paper_numbers(full_root)
     assert set(waiting) == set(full)
     assert waiting["QwenOutAUROC"].startswith(r"\pending{") and waiting["QwenSelAUROC"] == "0.835"
+    # the aurc of every method waits too, even where the main table has one
+    for name in ("QwenConfAURC", "QwenSelAURC", "SmolNQOutAURC"):
+        assert waiting[name].startswith(r"\pending{")
 
 
 def test_config_revision_change_after_collect_is_refused(full_root):
