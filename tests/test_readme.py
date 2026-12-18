@@ -117,9 +117,8 @@ def _expected():
     agreed = int((check.label == audit.first_pass_label.loc[check.index]).sum())
     expected.append(f"labeled {len(check)} chosen rows without seeing those labels and agreed on {agreed}")
     reviewed = pd.read_csv(ROOT / "results/error_analysis/reviewed_errors.csv", keep_default_na=False)
-    # change this line once a person has read the notes
-    assert reviewed.review_status.str.endswith("human_pending").all()
-    expected.append(f"{len(reviewed)} cases with AI-written notes that no person has checked yet")
+    assert reviewed.review_status.str.endswith("human_confirmed").all()
+    expected.append(f"{len(reviewed)} cases with AI-written notes that a person has checked")
     return expected
 
 

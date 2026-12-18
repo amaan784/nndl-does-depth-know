@@ -433,9 +433,12 @@ PINNED = {
     "LayerAddAllN": "48", "LayerAddAllGains": "2", "LayerAddAllLosses": "5",
     # error analysis of Qwen's wrong test answers
     "ErrN": "2{,}025", "ErrLowConfMax": "0.50", "ErrHighConfMin": "0.79", "ErrLowD": "0.94", "ErrHighD": "0.81",
-    "ErrLowF": "9.7", "ErrHighF": "8.4", "ErrLowRisk": "0.96", "ErrHighRisk": "0.54", "ErrReviewCandidates": "20", "ErrReviewHumanPending": "20",
+    "ErrLowF": "9.7", "ErrHighF": "8.4", "ErrLowRisk": "0.96", "ErrHighRisk": "0.54", "ErrReviewCandidates": "20", "ErrReviewHumanPending": "0",
     "ExEarlyLayer": "2", "ExEarlyConf": "0.99", "ExLateF": "24", "ExLateConf": "0.18",
-    "ExOverturnStart": "21", "ExOverturnEnd": "25", "ExOverturnConf": "0.51",
+    "ExOverturnStart": "21", "ExOverturnEnd": "25", "ExOverturnConf": "0.51", "ExOverturnAgain": "27",
+    # what the checked notes on the 20 reviewed errors say
+    "ErrReviewLowN": "10", "ErrReviewHighN": "10", "ErrReviewHighArtifacts": "2", "ErrReviewLowRiskMin": "91.3",
+    "ErrReviewHighRiskMax": "17.6",
     # Natural Questions transfer: the selected row's gain over confidence, its interval, count and accuracy
     "NumNQ": "3{,}606", "QwenNQAcc": r"10.5\%", "SmolNQAcc": r"10.0\%",
     "QwenNQSelGap": "+0.041", "QwenNQSelGapLow": "+0.022", "QwenNQSelGapHigh": "+0.060",
@@ -527,6 +530,13 @@ def _edit_csv(path: Path, edit) -> None:
     frame = pd.read_csv(path)
     edit(frame)
     frame.to_csv(path, index=False)
+
+
+def _move_june(frame, away: int, to: int) -> None:
+    """the overturned example's accepted answer leaves one layer and tops another"""
+    rows = frame["example"] == "overturned_run"
+    frame.loc[rows & (frame["layer"] == away), "top_token"] = "May"
+    frame.loc[rows & (frame["layer"] == to), "top_token"] = "June"
 
 
 def _edit_main_table(root: Path, model: str, where: str, method: str, column: str, value) -> None:
@@ -1005,6 +1015,39 @@ def test_missing_main_table_row_is_refused(full_root):
         paper._more_table_numbers(paper.Sources(full_root))
 
 
+# a fresh run writes pending rows without notes, and a status may name no person at all
+@pytest.mark.parametrize("status, note", [
+    ("ai_checked_twice_human_pending", None), ("ai_checked_twice", None), ("pending", ""),
+])
+def test_the_review_numbers_wait_for_a_person(full_root, status, note):
+    def edit(frame):
+        frame.loc[3, "review_status"] = status
+        if note is not None:
+            frame.loc[3, "review_note"] = note
+    _edit_csv(full_root / ERRORS / "reviewed_errors.csv", edit)
+    numbers = paper_numbers(full_root)
+    assert numbers["ErrReviewHumanPending"] == "1" and numbers["ExOverturnAgain"] == "27"
+    for name in ("ErrReviewLowN", "ErrReviewHighN", "ErrReviewHighArtifacts", "ErrReviewLowRiskMin",
+                 "ErrReviewHighRiskMax"):
+        assert numbers[name].startswith(r"\pending{")
+
+
+def test_the_review_percentiles_round_outward(full_root):
+    # 91.37 would round up past the true lowest value, and 17.61 down past the true highest
+    def edit(frame):
+        frame.loc[frame["quartile"] == 1, "risk_percentile"] = 0.95
+        frame.loc[0, "risk_percentile"] = 0.9137
+        frame.loc[frame["quartile"] == 4, "risk_percentile"] = 0.05
+        top = frame.index[frame["quartile"] == 4][0]
+        frame.loc[top, "risk_percentile"] = 0.1761
+    _edit_csv(full_root / ERRORS / "reviewed_errors.csv", edit)
+    numbers = paper_numbers(full_root)
+    assert numbers["ErrReviewLowRiskMin"] == "91.3" and numbers["ErrReviewHighRiskMax"] == "17.7"
+    assert paper.bound(17.599999999999998, "ROUND_CEILING") == "17.6" and paper.bound(-0.04, "ROUND_FLOOR") == "-0.1"
+    # float noise just above or below a round value must not move the bound
+    assert paper.bound(100 * 0.07, "ROUND_CEILING") == "7.0" and paper.bound(100 * 0.29, "ROUND_FLOOR") == "29.0"
+
+
 def test_error_numbers_wait_for_the_main_table(full_root):
     (full_root / MAIN_META).unlink()
     assert paper._error_numbers(paper.Sources(full_root))["ErrN"].startswith(r"\pending{")
@@ -1022,6 +1065,21 @@ def test_error_numbers_wait_for_the_main_table(full_root):
     # quartiles that overlap, though each bound on its own still rises
     ("error_quartiles.csv", lambda f: f.loc.__setitem__((0, "confidence_max"), 0.6), "not in order"),
     ("reviewed_errors.csv", lambda f: f.loc.__setitem__((1, "question_id"), f.loc[0, "question_id"]), "reviewed cases"),
+    # row 0 is one of the least confident, which the text calls clear errors
+    ("reviewed_errors.csv", lambda f: f.loc.__setitem__((0, "review_note"), "Likely strict-grading artifact: x"),
+     "not a clear error"),
+    ("reviewed_errors.csv", lambda f: f.loc.__setitem__((0, "review_note"), "Unsure: x"), "unknown kind"),
+    ("reviewed_errors.csv", lambda f: f.loc.__setitem__((0, "quartile"), 2), "lowest and the highest"),
+    # the accepted answer must top its run and one later layer, nothing more or less
+    ("example_trajectories.csv", lambda f: f.loc.__setitem__(
+        ((f["example"] == "overturned_run") & (f["layer"] == 27), "top_token"), "May"), "one later layer"),
+    ("example_trajectories.csv", lambda f: f.loc.__setitem__(
+        ((f["example"] == "overturned_run") & (f["layer"] == 10), "top_token"), "June"), "one later layer"),
+    ("example_trajectories.csv", lambda f: f.loc.__setitem__(
+        ((f["example"] == "overturned_run") & (f["layer"] == 23), "top_token"), "May"), "one later layer"),
+    # the one other layer comes before the run, or right after it where it would lengthen the run
+    ("example_trajectories.csv", lambda f: _move_june(f, 27, 10), "one later layer"),
+    ("example_trajectories.csv", lambda f: _move_june(f, 27, 26), "one later layer"),
 ])
 def test_inconsistent_error_analysis_is_refused(full_root, name, edit, message):
     _edit_csv(full_root / ERRORS / name, edit)

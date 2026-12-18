@@ -43,7 +43,7 @@ What we found:
 | `results/transfer/` | the same methods on Natural Questions, and the change from TriviaQA |
 | `results/output_baseline/` | the exploratory rows: the output baseline, the earlier layers alone, both together, and the answer length check |
 | `results/precision/` | fp16, 8-bit and 4-bit Qwen, on matched and on all questions |
-| `results/error_analysis/` | answers marked wrong, by confidence, 20 cases with AI-written notes that no person has checked yet, and three example traces |
+| `results/error_analysis/` | answers marked wrong, by confidence, 20 cases with AI-written notes that a person has checked, and three example traces |
 | `results/lens/`, `results/fp16_runs/` | tuned lens checks and run manifests |
 | `data/` | the question splits, the Natural Questions list and the audit |
 

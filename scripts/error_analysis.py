@@ -263,6 +263,15 @@ def example_tables(examples, a, records, traces, decode):
     return pd.DataFrame(case_rows), pd.DataFrame(layer_rows)
 
 
+def display_question(text):
+    """a question as the figure shows it, without the csv-style quotes some trivia questions carry"""
+    inner = text[1:-1]
+    # wrapped in quotes, with every inner quote doubled
+    if len(text) >= 2 and text.startswith('"') and text.endswith('"') and '"' not in inner.replace('""', ""):
+        return inner.replace('""', '"')
+    return text
+
+
 def plot_examples(cases, layer_rows, destination):
     import matplotlib
     matplotlib.use("Agg")
@@ -271,7 +280,7 @@ def plot_examples(cases, layer_rows, destination):
     titles = []
     for row in cases.itertuples(index=False):
         text = f"{row.example.replace('_', ' ').title()} | {row.question_id} | {'correct' if row.correct_strict else 'incorrect'}"
-        titles.append(text + "\n" + textwrap.fill(f"Q: {row.question}", 95) + "\n"
+        titles.append(text + "\n" + textwrap.fill(f"Q: {display_question(row.question)}", 95) + "\n"
                       + textwrap.fill(f"A: {row.extracted_answer}", 95)
                       + f"\nd={row.d:.3f}, f={row.f:.0f}, r={row.r:.3f}, final top token '{row.final_token}'")
     fig, axes = plt.subplots(3, 1, figsize=(9, max(10, 7 + 0.27 * sum(t.count("\n") for t in titles))),
