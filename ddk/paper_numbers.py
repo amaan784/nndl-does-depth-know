@@ -54,6 +54,10 @@ ERROR_QUARTILES = "error_analysis/error_quartiles.csv"
 ERROR_CASES = "error_analysis/example_cases.csv"
 ERROR_META = "error_analysis/error_analysis_meta.json"
 ERROR_REVIEW = "error_analysis/reviewed_errors.csv"
+ERROR_TRAJECTORIES = "error_analysis/example_trajectories.csv"
+# the first words of a review note, before its colon, say what kind of answer it is
+CLEAR_ERROR = "Clear reference mismatch"
+GRADE_ARTIFACT = "Likely strict-grading artifact"
 # the methods that add earlier layers to the output baseline, and the held-out sets they are compared on
 LAYER_ADDITIONS = ("output_plus_entropy", "output_plus_scalars", "output_plus_all_layers")
 HELD_OUT_SETS = ("held-out", "natural questions")
@@ -984,13 +988,55 @@ def _layer_addition_numbers(src: Sources) -> dict[str, str]:
     return out
 
 
+def _review_numbers(review: pd.DataFrame, path: Path) -> dict[str, str]:
+    """what the checked notes say about the least and most confident wrong answers"""
+    names = ["ErrReviewLowN", "ErrReviewHighN", "ErrReviewHighArtifacts", "ErrReviewLowRiskMin",
+             "ErrReviewHighRiskMax"]
+    # the text says a person checked every note, so one that waits for a person fills nothing
+    if review["review_status"].str.contains("human_pending").any():
+        return {n: pending("a person's check of the review notes") for n in names}
+    kinds = review["review_note"].str.split(":").str[0]
+    unknown = sorted(set(kinds) - {CLEAR_ERROR, GRADE_ARTIFACT})
+    if unknown:
+        raise ValueError(f"{path}: notes of an unknown kind {unknown}")
+    low = review["quartile"] == 1
+    high = review["quartile"] == 4
+    if not (low | high).all() or not low.any() or not high.any():
+        raise ValueError(f"{path}: the reviewed cases must come from the lowest and the highest quartile")
+    # the text calls every one of the least confident a clear error
+    if (kinds[low] != CLEAR_ERROR).any():
+        raise ValueError(f"{path}: a least confident case is not a clear error, the text says all are")
+    return {
+        "ErrReviewLowN": count(int(low.sum())),
+        "ErrReviewHighN": count(int(high.sum())),
+        "ErrReviewHighArtifacts": count(int((kinds[high] == GRADE_ARTIFACT).sum())),
+        "ErrReviewLowRiskMin": dec(100 * review.loc[low, "risk_percentile"].min(), 1),
+        "ErrReviewHighRiskMax": dec(100 * review.loc[high, "risk_percentile"].max(), 1),
+    }
+
+
+def _answer_comes_back(path: Path, overturned: pd.Series) -> str:
+    """the one later layer where the overturned example's accepted answer is the top token again"""
+    layers = pd.read_csv(path, dtype={"top_token": str}, keep_default_na=False)
+    rows = layers[layers["example"] == "overturned_run"]
+    held = set(rows.loc[rows["top_token"] == str(overturned["answer_run_token"]), "layer"])
+    run = set(range(int(overturned["answer_run_start"]), int(overturned["answer_run_end"]) + 1))
+    later = sorted(held - run)
+    # the text names the run and one later layer, so the answer may top no other layer
+    if not run <= held or len(later) != 1 or later[0] < max(run):
+        raise ValueError(f"{path}: the accepted answer tops layers {sorted(held)}, "
+                         "the text names its run and one later layer")
+    return count(int(later[0]))
+
+
 def _error_numbers(src: Sources) -> dict[str, str]:
     """Qwen's wrong test answers by confidence quartile, the three example traces and the reviewed cases."""
     names = ["ErrN", "ErrLowConfMax", "ErrHighConfMin", "ErrLowD", "ErrHighD", "ErrLowF", "ErrHighF", "ErrLowRisk",
              "ErrHighRisk", "ErrReviewCandidates", "ErrReviewHumanPending", "ExEarlyLayer", "ExEarlyConf", "ExLateF", "ExLateConf", "ExOverturnStart",
-             "ExOverturnEnd", "ExOverturnConf"]
+             "ExOverturnEnd", "ExOverturnConf", "ExOverturnAgain", "ErrReviewLowN", "ErrReviewHighN",
+             "ErrReviewHighArtifacts", "ErrReviewLowRiskMin", "ErrReviewHighRiskMax"]
     paths = [src.results / p for p in (ERROR_QUARTILES, ERROR_CASES, ERROR_META, ERROR_REVIEW, MAIN_TABLE,
-                                       MAIN_TABLE_META)]
+                                       MAIN_TABLE_META, ERROR_TRAJECTORIES)]
     # the main table is what the analysis is checked against, so without it nothing is filled
     if not all(p.exists() for p in paths):
         return {n: pending("error analysis") for n in names}
@@ -1021,7 +1067,7 @@ def _error_numbers(src: Sources) -> dict[str, str]:
         raise ValueError(f"{quartiles_path}: the quartiles are not in order of confidence")
     low, high = quartiles.loc[1], quartiles.loc[4]
 
-    review = pd.read_csv(review_path)
+    review = pd.read_csv(review_path, keep_default_na=False)
     if len(review) != meta["n_review_candidates"] or review["question_id"].duplicated().any():
         raise ValueError(f"{review_path}: {len(review)} reviewed cases, the meta says {meta['n_review_candidates']}")
 
@@ -1057,6 +1103,8 @@ def _error_numbers(src: Sources) -> dict[str, str]:
         "ExOverturnStart": count(float(overturned["answer_run_start"])),
         "ExOverturnEnd": count(float(overturned["answer_run_end"])),
         "ExOverturnConf": dec(overturned["final_conf"], 2),
+        "ExOverturnAgain": _answer_comes_back(src.results / ERROR_TRAJECTORIES, overturned),
+        **_review_numbers(review, review_path),
     }
 
 
