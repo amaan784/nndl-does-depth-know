@@ -433,7 +433,7 @@ PINNED = {
     "LayerAddAllN": "48", "LayerAddAllGains": "2", "LayerAddAllLosses": "5",
     # error analysis of Qwen's wrong test answers
     "ErrN": "2{,}025", "ErrLowConfMax": "0.50", "ErrHighConfMin": "0.79", "ErrLowD": "0.94", "ErrHighD": "0.81",
-    "ErrLowF": "9.7", "ErrHighF": "8.4", "ErrLowRisk": "0.96", "ErrHighRisk": "0.54", "ErrReviewCandidates": "20", "ErrReviewHumanPending": "20",
+    "ErrLowF": "9.7", "ErrHighF": "8.4", "ErrLowRisk": "0.96", "ErrHighRisk": "0.54", "ErrReviewCandidates": "20", "ErrReviewHumanPending": "0",
     "ExEarlyLayer": "2", "ExEarlyConf": "0.99", "ExLateF": "24", "ExLateConf": "0.18",
     "ExOverturnStart": "21", "ExOverturnEnd": "25", "ExOverturnConf": "0.51",
     # Natural Questions transfer: the selected row's gain over confidence, its interval, count and accuracy
