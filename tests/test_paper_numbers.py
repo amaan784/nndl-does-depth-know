@@ -418,6 +418,24 @@ def test_check_command(tmp_path, capsys):
 # --- values pinned to the committed results ------------------------------------------
 
 PINNED = {
+    # the other main-table rows, the settling range and the bootstrap
+    "QwenFAUROC": "0.556", "QwenRAUROC": "0.509", "QwenScalarsAUROC": "0.616", "QwenEntAttnAUROC": "0.656",
+    "QwenEntMlpAUROC": "0.633", "SmolFAUROC": "0.580", "SmolRAUROC": "0.525", "SmolScalarsAUROC": "0.621",
+    "SmolEntAttnAUROC": "0.648", "SmolEntMlpAUROC": "0.652", "SmolEntResidAUROC": "0.813",
+    "QwenScalarsEntResidAUROC": "0.835", "SettleAUROCLow": "0.509", "SettleAUROCHigh": "0.608",
+    "BootReplicates": "1{,}000", "CILevel": "95",
+    # 8-bit on the matched questions, and how easy those questions are
+    "MatchedAUROCEightBit": "0.781", "MatchedEightBitGap": r"\ensuremath{-}0.003",
+    "MatchedEightBitGapLow": r"\ensuremath{-}0.008", "MatchedEightBitGapHigh": "+0.001",
+    "MatchedAcc": r"50\%", "SameAnswerEightBit": r"81\%", "SameAnswerFourBit": r"50\%",
+    # earlier layers added to the output baseline
+    "LayerAddN": "12", "LayerAddGains": "0", "LayerAddLosses": "2",
+    "LayerAddAllN": "48", "LayerAddAllGains": "2", "LayerAddAllLosses": "5",
+    # error analysis of Qwen's wrong test answers
+    "ErrN": "2{,}025", "ErrLowConfMax": "0.50", "ErrHighConfMin": "0.79", "ErrLowD": "0.94", "ErrHighD": "0.81",
+    "ErrLowF": "9.7", "ErrHighF": "8.4", "ErrLowRisk": "0.96", "ErrHighRisk": "0.54", "ErrReviewN": "20",
+    "ExEarlyLayer": "2", "ExEarlyConf": "0.99", "ExLateF": "24", "ExLateConf": "0.18",
+    "ExOverturnStart": "21", "ExOverturnEnd": "25", "ExOverturnConf": "0.51",
     # Natural Questions transfer: the selected row's gain over confidence, its interval, count and accuracy
     "NumNQ": "3{,}606", "QwenNQAcc": r"10.5\%", "SmolNQAcc": r"10.0\%",
     "QwenNQSelGap": "+0.041", "QwenNQSelGapLow": "+0.022", "QwenNQSelGapHigh": "+0.060",
@@ -872,3 +890,98 @@ def test_blind_check_needs_a_model_on_both_sides(root, name):
     _edit_csv(root / "data" / name, lambda f: f.drop(columns="model", inplace=True))
     with pytest.raises(ValueError, match="no model column"):
         paper_numbers(root)
+
+
+# --- the section numbers: other table rows, precision, layer additions, error analysis -----------------
+
+MAIN_META = "results/main_table/main_table_meta.json"
+MATCHED = "results/precision/precision_matched.csv"
+FULL = "results/precision/precision_full.csv"
+OUTPUT = "results/output_baseline/output_baseline.csv"
+ERRORS = "results/error_analysis"
+
+
+def test_section_numbers_wait_for_their_files(full_root):
+    shutil.rmtree(full_root / ERRORS)
+    n = paper_numbers(full_root)
+    assert n["ErrN"].startswith(r"\pending{") and n["ExOverturnEnd"].startswith(r"\pending{")
+    assert n["QwenFAUROC"] == "0.556"  # the other blocks still fill
+
+
+@pytest.mark.parametrize("edit, message", [
+    (lambda d: d["bootstrap"]["smollm2"].update(replicates=2000, used=2000), "bootstrapped differently"),
+    (lambda d: d["bootstrap"]["qwen"].update(used=990, skipped_single_class=10), "used 990 of 1000"),
+])
+def test_bootstrap_the_text_cannot_state_is_refused(full_root, edit, message):
+    _edit_json(full_root / MAIN_META, edit)
+    with pytest.raises(ValueError, match=message):
+        paper_numbers(full_root)
+
+
+@pytest.mark.parametrize("path, edit, message", [
+    (MATCHED, lambda f: f.loc.__setitem__((f["precision"] == "fp16", "matched_wrong"), 600), "do not add up"),
+    (MATCHED, lambda f: f.loc.__setitem__((f["precision"] == "int8", "matched_n"), 1377), "different matched questions"),
+    (FULL, lambda f: f.loc.__setitem__((f["precision"] == "int4", "same_answer_as_fp16_n"), 1400), "does not fit its count"),
+])
+def test_inconsistent_precision_tables_are_refused(full_root, path, edit, message):
+    _edit_csv(full_root / path, edit)
+    with pytest.raises(ValueError, match=message):
+        paper_numbers(full_root)
+
+
+def _layer_addition(f: pd.DataFrame, **where) -> pd.Series:
+    rows = f["method"].isin(["output_plus_entropy", "output_plus_scalars", "output_plus_all_layers"])
+    for column, value in where.items():
+        rows &= f[column] == value
+    return rows
+
+
+def test_layer_addition_outside_its_interval_is_refused(full_root):
+    def edit(f):
+        hit = _layer_addition(f, model="qwen", evaluated_on="held-out", label="correct_strict", l2_rule="fixed")
+        f.loc[f.index[hit][0], "output_gap_low"] = 0.5
+    _edit_csv(full_root / OUTPUT, edit)
+    with pytest.raises(ValueError, match="interval"):
+        paper_numbers(full_root)
+
+
+def test_layer_additions_count_clear_gains_and_losses(full_root):
+    # one strict fixed-penalty addition made a clear gain, which the count must pick up
+    def edit(f):
+        hit = _layer_addition(f, model="smollm2", evaluated_on="held-out", label="correct_strict", l2_rule="fixed",
+                              method="output_plus_entropy")
+        f.loc[hit, ["gap_to_output", "output_gap_low", "output_gap_high"]] = [0.02, 0.01, 0.03]
+    _edit_csv(full_root / OUTPUT, edit)
+    try:
+        n = paper_numbers(full_root)
+    except ValueError as e:  # the output baseline's own checks may see the changed gap first
+        assert "gap" in str(e)
+        return
+    assert n["LayerAddGains"] == "1"
+
+
+@pytest.mark.parametrize("name, edit, message", [
+    ("error_quartiles.csv", lambda f: f.loc.__setitem__(0, f.loc[0].replace(507, 500)), "four quartiles"),
+    ("error_quartiles.csv", lambda f: f.loc.__setitem__((0, "confidence_min"), 0.9), "not in order"),
+    ("example_cases.csv", lambda f: f.loc.__setitem__((f["example"] == "early_convergence", "d"), 0.1), "whole layer"),
+    ("example_cases.csv", lambda f: f.loc.__setitem__((f["example"] == "late_convergence", "example"), "other"), "missing"),
+    ("example_cases.csv", lambda f: f.loc.__setitem__((f["example"] == "overturned_run", "answer_run_end"), 40),
+     "within the 28 layers"),
+    ("reviewed_errors.csv", lambda f: f.loc.__setitem__((1, "question_id"), f.loc[0, "question_id"]), "reviewed cases"),
+])
+def test_inconsistent_error_analysis_is_refused(full_root, name, edit, message):
+    _edit_csv(full_root / ERRORS / name, edit)
+    with pytest.raises(ValueError, match=message):
+        paper_numbers(full_root)
+
+
+@pytest.mark.parametrize("edit, message", [
+    (lambda d: d.__setitem__("feature_set", "trilens"), "another detector"),
+    (lambda d: d.__setitem__("n_wrong_total", 2000), "the main table has"),
+    (lambda d: d.__setitem__("grading", "correct_lenient"), "strict grade"),
+    (lambda d: d.__setitem__("model", "SmolLM2-1.7B-Instruct"), "Qwen test answers"),
+])
+def test_error_analysis_of_other_answers_is_refused(full_root, edit, message):
+    _edit_json(full_root / ERRORS / "error_analysis_meta.json", edit)
+    with pytest.raises(ValueError, match=message):
+        paper_numbers(full_root)

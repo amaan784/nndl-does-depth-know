@@ -50,6 +50,13 @@ PRECISION_META = "precision/precision_meta.json"
 TRANSFER = "transfer/transfer.csv"
 TRANSFER_META = "transfer/transfer_meta.json"
 BLIND_CHECK = "audit_blind_check.csv"
+ERROR_QUARTILES = "error_analysis/error_quartiles.csv"
+ERROR_CASES = "error_analysis/example_cases.csv"
+ERROR_META = "error_analysis/error_analysis_meta.json"
+ERROR_REVIEW = "error_analysis/reviewed_errors.csv"
+# the methods that add earlier layers to the output baseline, and the held-out sets they are compared on
+LAYER_ADDITIONS = ("output_plus_entropy", "output_plus_scalars", "output_plus_all_layers")
+HELD_OUT_SETS = ("held-out", "natural questions")
 OUTPUT_BASELINE = "output_baseline/output_baseline.csv"
 OUTPUT_PRECISION = "output_baseline/output_precision.csv"
 OUTPUT_SAME_LENGTH = "output_baseline/same_length.csv"
@@ -867,6 +874,180 @@ def transfer_problems(src: Sources) -> list[str]:
     return problems
 
 
+def _more_table_numbers(src: Sources) -> dict[str, str]:
+    """The main table rows the method and results text name besides the selected detector, and the bootstrap."""
+    rows = {"F": "f", "R": "r", "Scalars": "scalars", "EntAttn": "entropy_attn", "EntMlp": "entropy_mlp"}
+    names = [f"{p}{k}AUROC" for p in MODELS for k in rows]
+    names += ["SmolEntResidAUROC", "QwenScalarsEntResidAUROC", "SettleAUROCLow", "SettleAUROCHigh"]
+    boot = ["BootReplicates", "CILevel"]
+    path = src.results / MAIN_TABLE
+    if not path.exists():
+        return {n: pending("main table") for n in names + boot}
+    held = pd.read_csv(path)
+    held = held[held["evaluated_on"] == "held-out"]
+
+    def auroc(model: str, method: str) -> float:
+        hit = held[(held["model"] == model) & (held["method"] == method)]
+        if len(hit) != 1:
+            raise ValueError(f"{path}: expected one held-out {model} {method} row, found {len(hit)}")
+        return float(hit["auroc"].iloc[0])
+
+    out = {}
+    for prefix, model in MAIN_TABLE_MODEL.items():
+        for key, method in rows.items():
+            out[f"{prefix}{key}AUROC"] = dec(auroc(model, method))
+    # each detector's alone-or-combined twin, to show what the settling scalars add
+    out["SmolEntResidAUROC"] = dec(auroc(MAIN_TABLE_MODEL["Smol"], "entropy_resid"))
+    out["QwenScalarsEntResidAUROC"] = dec(auroc(MAIN_TABLE_MODEL["Qwen"], "scalars+entropy_resid"))
+    settle = [auroc(model, m) for model in MAIN_TABLE_MODEL.values() for m in ("d", "f", "r")]
+    out["SettleAUROCLow"], out["SettleAUROCHigh"] = dec(min(settle)), dec(max(settle))
+
+    meta_path = src.results / MAIN_TABLE_META
+    if not meta_path.exists():
+        out.update({n: pending("main table meta") for n in boot})
+        return out
+    settings = set()
+    for model in MAIN_TABLE_MODEL.values():
+        b = json.loads(meta_path.read_text())["bootstrap"][model]
+        # the text states the replicate count, so every replicate must have been used
+        if b["used"] != b["replicates"] or b.get("skipped_single_class"):
+            raise ValueError(f"{meta_path}: the {model} bootstrap used {b['used']} of {b['replicates']} replicates")
+        settings.add((b["replicates"], b["confidence"]))
+    if len(settings) != 1:
+        raise ValueError(f"{meta_path}: the two models were bootstrapped differently {sorted(settings)}")
+    replicates, confidence = settings.pop()
+    out["BootReplicates"] = count(replicates)
+    out["CILevel"] = count(round(confidence * 100))
+    return out
+
+
+def _more_precision_numbers(src: Sources) -> dict[str, str]:
+    """8-bit on the matched questions, how easy those questions are, and how often each precision keeps the answer."""
+    names = ["MatchedAUROCEightBit", "MatchedEightBitGap", "MatchedEightBitGapLow", "MatchedEightBitGapHigh",
+             "MatchedAcc", "SameAnswerEightBit", "SameAnswerFourBit"]
+    full_path, matched_path = src.results / PRECISION_FULL, src.results / PRECISION_MATCHED
+    if not (full_path.exists() and matched_path.exists()):
+        return {n: pending("precision results") for n in names}
+    full = pd.read_csv(full_path).set_index("precision")
+    matched = pd.read_csv(matched_path).set_index("precision")
+    if matched["matched_n"].nunique() != 1:
+        raise ValueError(f"{matched_path}: the precisions are compared on different matched questions")
+    base = matched.loc["fp16"]
+    if base["matched_correct"] + base["matched_wrong"] != base["matched_n"]:
+        raise ValueError(f"{matched_path}: right and wrong answers do not add up to the matched questions")
+    for precision in ("int8", "int4"):
+        row = full.loc[precision]
+        if abs(row["same_answer_as_fp16_n"] / row["n"] - row["same_answer_as_fp16_fraction"]) > 1e-9:
+            raise ValueError(f"{full_path}: the {precision} same-answer share does not fit its count")
+    eight = matched.loc["int8"]
+    return {
+        "MatchedAUROCEightBit": dec(eight["auroc"]),
+        "MatchedEightBitGap": signed(eight["auroc_delta"]),
+        "MatchedEightBitGapLow": signed(eight["delta_ci_low"]),
+        "MatchedEightBitGapHigh": signed(eight["delta_ci_high"]),
+        "MatchedAcc": pct(base["matched_correct"] / base["matched_n"], 0),
+        "SameAnswerEightBit": pct(full.loc["int8", "same_answer_as_fp16_fraction"], 0),
+        "SameAnswerFourBit": pct(full.loc["int4", "same_answer_as_fp16_fraction"], 0),
+    }
+
+
+def _layer_addition_numbers(src: Sources) -> dict[str, str]:
+    """How often adding earlier layers to the output baseline clearly helps or hurts on held-out questions."""
+    names = ["LayerAddN", "LayerAddGains", "LayerAddLosses", "LayerAddAllN", "LayerAddAllGains", "LayerAddAllLosses"]
+    path = src.results / OUTPUT_BASELINE
+    if not path.exists():
+        return {n: pending("output baseline table") for n in names}
+    table = pd.read_csv(path)
+    added = table[table["method"].isin(LAYER_ADDITIONS) & table["evaluated_on"].isin(HELD_OUT_SETS)]
+    keys = ["model", "evaluated_on", "method", "label", "l2_rule"]
+    if added.duplicated(keys).any():
+        raise ValueError(f"{path}: a layer addition appears twice for the same setting")
+    gaps = added[["gap_to_output", "output_gap_low", "output_gap_high"]]
+    if gaps.isna().any().any():
+        raise ValueError(f"{path}: a layer addition has no gap to the output baseline")
+    if ((gaps["output_gap_low"] > gaps["gap_to_output"]) | (gaps["gap_to_output"] > gaps["output_gap_high"])).any():
+        raise ValueError(f"{path}: a gap to the output baseline lies outside its interval")
+    # the table's own setting: the strict label and the frozen detector's fixed penalty
+    main = added[(added["label"] == "correct_strict") & (added["l2_rule"] == "fixed")]
+    expected = len(LAYER_ADDITIONS) * len(MAIN_TABLE_MODEL) * len(HELD_OUT_SETS)
+    if len(main) != expected:
+        raise ValueError(f"{path}: expected {expected} strict fixed-penalty layer additions, found {len(main)}")
+    out = {}
+    for name, rows in (("LayerAdd", main), ("LayerAddAll", added)):
+        out[f"{name}N"] = count(len(rows))
+        out[f"{name}Gains"] = count(int((rows["output_gap_low"] > 0).sum()))
+        out[f"{name}Losses"] = count(int((rows["output_gap_high"] < 0).sum()))
+    return out
+
+
+def _error_numbers(src: Sources) -> dict[str, str]:
+    """Qwen's wrong test answers by confidence quartile, the three example traces and the reviewed cases."""
+    names = ["ErrN", "ErrLowConfMax", "ErrHighConfMin", "ErrLowD", "ErrHighD", "ErrLowF", "ErrHighF", "ErrLowRisk",
+             "ErrHighRisk", "ErrReviewN", "ExEarlyLayer", "ExEarlyConf", "ExLateF", "ExLateConf", "ExOverturnStart",
+             "ExOverturnEnd", "ExOverturnConf"]
+    paths = [src.results / p for p in (ERROR_QUARTILES, ERROR_CASES, ERROR_META, ERROR_REVIEW)]
+    if not all(p.exists() for p in paths):
+        return {n: pending("error analysis") for n in names}
+    quartiles_path, cases_path, meta_path, review_path = paths
+    meta = json.loads(meta_path.read_text())
+    config = yaml.safe_load(src.path("configs", "qwen_fp16_test.yaml").read_text())
+    if meta["model"] != config["model"]["name"].split("/")[-1] or meta["grading"] != "correct_strict":
+        raise ValueError(f"{meta_path}: the error analysis is not of the Qwen test answers under the strict grade")
+    if (src.results / MAIN_TABLE_META).exists():
+        frozen = json.loads((src.results / MAIN_TABLE_META).read_text())["runs"][MAIN_TABLE_MODEL["Qwen"]]
+        if (meta["variant"], meta["feature_set"]) != (frozen["variant"], frozen["feature_set"]):
+            raise ValueError(f"{meta_path}: the error analysis scored another detector than the main table's")
+    if (src.results / MAIN_TABLE).exists():
+        table = pd.read_csv(src.results / MAIN_TABLE)
+        wrong = table[(table["model"] == MAIN_TABLE_MODEL["Qwen"]) & (table["evaluated_on"] == "held-out")
+                      & (table["method"] == "selected")]["n_wrong"]
+        if set(wrong) != {meta["n_wrong_total"]}:
+            raise ValueError(f"{meta_path}: {meta['n_wrong_total']} wrong answers, the main table has {sorted(set(wrong))}")
+
+    quartiles = pd.read_csv(quartiles_path).set_index("quartile").sort_index()
+    if list(quartiles.index) != [1, 2, 3, 4] or quartiles["n"].sum() != meta["n_wrong_eligible"]:
+        raise ValueError(f"{quartiles_path}: four quartiles must hold every eligible wrong answer")
+    if not (quartiles["confidence_min"].is_monotonic_increasing and quartiles["confidence_max"].is_monotonic_increasing):
+        raise ValueError(f"{quartiles_path}: the quartiles are not in order of confidence")
+    low, high = quartiles.loc[1], quartiles.loc[4]
+
+    review = pd.read_csv(review_path)
+    if len(review) != meta["n_review_candidates"] or review["question_id"].duplicated().any():
+        raise ValueError(f"{review_path}: {len(review)} reviewed cases, the meta says {meta['n_review_candidates']}")
+
+    cases = pd.read_csv(cases_path).set_index("example")
+    needed = {"early_convergence", "late_convergence", "overturned_run"}
+    if not needed <= set(cases.index):
+        raise ValueError(f"{cases_path}: the examples {sorted(needed - set(cases.index))} are missing")
+    layers = sum(c.startswith("mean_traj_") for c in quartiles.columns)
+    early_layer = cases.loc["early_convergence", "d"] * layers
+    # d is a layer index over the layer count, so a fraction means the two files disagree on the layers
+    if abs(early_layer - round(early_layer)) > 1e-6:
+        raise ValueError(f"{cases_path}: the early example's depth is not a whole layer of {layers}")
+    late, overturned = cases.loc["late_convergence"], cases.loc["overturned_run"]
+    if not 1 <= overturned["answer_run_start"] <= overturned["answer_run_end"] <= layers:
+        raise ValueError(f"{cases_path}: the overturned example's run is not within the {layers} layers")
+    return {
+        "ErrN": count(meta["n_wrong_total"]),
+        "ErrLowConfMax": dec(low["confidence_max"], 2),
+        "ErrHighConfMin": dec(high["confidence_min"], 2),
+        "ErrLowD": dec(low["mean_d"], 2),
+        "ErrHighD": dec(high["mean_d"], 2),
+        "ErrLowF": dec(low["mean_f"], 1),
+        "ErrHighF": dec(high["mean_f"], 1),
+        "ErrLowRisk": dec(low["mean_risk"], 2),
+        "ErrHighRisk": dec(high["mean_risk"], 2),
+        "ErrReviewN": count(len(review)),
+        "ExEarlyLayer": count(round(early_layer)),
+        "ExEarlyConf": dec(cases.loc["early_convergence", "final_conf"], 2),
+        "ExLateF": count(float(late["f"])),
+        "ExLateConf": dec(late["final_conf"], 2),
+        "ExOverturnStart": count(float(overturned["answer_run_start"])),
+        "ExOverturnEnd": count(float(overturned["answer_run_end"])),
+        "ExOverturnConf": dec(overturned["final_conf"], 2),
+    }
+
+
 def table_problems(table: pd.DataFrame, table_meta: dict) -> list[str]:
     """the main table and its meta are written together, so every value must agree"""
     problems = []
@@ -1000,7 +1181,8 @@ def paper_numbers(root: Path) -> dict[str, str]:
     numbers: dict[str, str] = {}
     for part in (_split_numbers(src), _config_numbers(src), _grader_numbers(), _lens_numbers(src),
                  _run_numbers(src), _main_table_numbers(src), _precision_numbers(src), _output_baseline_numbers(src),
-                 _transfer_numbers(src), _audit_numbers(src), _blind_numbers(src)):
+                 _transfer_numbers(src), _audit_numbers(src), _blind_numbers(src), _more_table_numbers(src),
+                 _more_precision_numbers(src), _layer_addition_numbers(src), _error_numbers(src)):
         clash = set(part) & set(numbers)
         if clash:
             raise ValueError(f"macro defined twice: {sorted(clash)}")
