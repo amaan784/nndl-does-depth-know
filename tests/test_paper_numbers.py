@@ -437,7 +437,7 @@ PINNED = {
     "ExEarlyLayer": "2", "ExEarlyConf": "0.99", "ExLateF": "24", "ExLateConf": "0.18",
     "ExOverturnStart": "21", "ExOverturnEnd": "25", "ExOverturnConf": "0.51", "ExOverturnAgain": "27",
     # what the checked notes on the 20 reviewed errors say
-    "ErrReviewLowN": "10", "ErrReviewHighN": "10", "ErrReviewHighArtifacts": "2", "ErrReviewLowRiskMin": "91.4",
+    "ErrReviewLowN": "10", "ErrReviewHighN": "10", "ErrReviewHighArtifacts": "2", "ErrReviewLowRiskMin": "91.3",
     "ErrReviewHighRiskMax": "17.6",
     # Natural Questions transfer: the selected row's gain over confidence, its interval, count and accuracy
     "NumNQ": "3{,}606", "QwenNQAcc": r"10.5\%", "SmolNQAcc": r"10.0\%",
@@ -996,6 +996,20 @@ def test_the_review_numbers_wait_for_a_person(full_root):
     assert numbers["ErrReviewHumanPending"] == "1" and numbers["ExOverturnAgain"] == "27"
     for name in ("ErrReviewLowN", "ErrReviewHighArtifacts", "ErrReviewLowRiskMin", "ErrReviewHighRiskMax"):
         assert numbers[name].startswith(r"\pending{")
+
+
+def test_the_review_percentiles_round_outward(full_root):
+    # 91.37 would round up past the true lowest value, and 17.61 down past the true highest
+    def edit(frame):
+        frame.loc[frame["quartile"] == 1, "risk_percentile"] = 0.95
+        frame.loc[0, "risk_percentile"] = 0.9137
+        frame.loc[frame["quartile"] == 4, "risk_percentile"] = 0.05
+        top = frame.index[frame["quartile"] == 4][0]
+        frame.loc[top, "risk_percentile"] = 0.1761
+    _edit_csv(full_root / ERRORS / "reviewed_errors.csv", edit)
+    numbers = paper_numbers(full_root)
+    assert numbers["ErrReviewLowRiskMin"] == "91.3" and numbers["ErrReviewHighRiskMax"] == "17.7"
+    assert paper.bound(17.599999999999998, "ROUND_CEILING") == "17.6" and paper.bound(-0.04, "ROUND_FLOOR") == "-0.1"
 
 
 def test_error_numbers_wait_for_the_main_table(full_root):

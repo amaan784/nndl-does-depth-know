@@ -22,7 +22,7 @@ import json
 import math
 import shutil
 from dataclasses import dataclass
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP
 from pathlib import Path
 
 import pandas as pd
@@ -129,6 +129,13 @@ def signed(x: float, digits: int = 3) -> str:
 def _finite(x: float) -> None:
     if x is None or not math.isfinite(float(x)):
         raise ValueError(f"not a finite number: {x!r}")
+
+
+def bound(x: float, rounding: str, digits: int = 1) -> str:
+    """x rounded toward the bound the text states, down for a minimum and up for a maximum"""
+    _finite(x)
+    q = Decimal(repr(float(x))).quantize(Decimal(1).scaleb(-digits), rounding=rounding)
+    return f"{q:.{digits}f}"
 
 
 def pending(what: str) -> str:
@@ -1010,8 +1017,9 @@ def _review_numbers(review: pd.DataFrame, path: Path) -> dict[str, str]:
         "ErrReviewLowN": count(int(low.sum())),
         "ErrReviewHighN": count(int(high.sum())),
         "ErrReviewHighArtifacts": count(int((kinds[high] == GRADE_ARTIFACT).sum())),
-        "ErrReviewLowRiskMin": dec(100 * review.loc[low, "risk_percentile"].min(), 1),
-        "ErrReviewHighRiskMax": dec(100 * review.loc[high, "risk_percentile"].max(), 1),
+        # the text says "or more" and "or less", so the rounding may only move outward
+        "ErrReviewLowRiskMin": bound(100 * review.loc[low, "risk_percentile"].min(), ROUND_FLOOR),
+        "ErrReviewHighRiskMax": bound(100 * review.loc[high, "risk_percentile"].max(), ROUND_CEILING),
     }
 
 
