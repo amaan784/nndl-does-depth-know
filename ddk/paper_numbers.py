@@ -537,6 +537,9 @@ def _output_baseline_numbers(src: Sources) -> dict[str, str]:
                 for part in parts:
                     names.append(f"{prefix}{tag}{key}{part}")
             names.extend([f"{prefix}{tag}SameConfAUROC", f"{prefix}{tag}SameSelAUROC", f"{prefix}{tag}SameOutAUROC"])
+            # area under the risk-coverage curve, lower is better
+            for key in ("Conf", "Sel", "Out"):
+                names.append(f"{prefix}{tag}{key}AURC")
     names.append("SubsetOutAUROC")
     for part in parts:
         names.append(f"MatchedOutFourBitGap{part}")
@@ -557,6 +560,7 @@ def _output_baseline_numbers(src: Sources) -> dict[str, str]:
                     out[f"{start}{key}AUROC"] = dec(rows.loc[(model, where, method), "auroc"])
             for key, method in (("Conf", "confidence"), ("Sel", "selected"), ("Out", "output")):
                 out[f"{start}Same{key}AUROC"] = dec(same.loc[(model, where, method), "auroc"])
+                out[f"{start}{key}AURC"] = dec(rows.loc[(model, where, method), "aurc"])
             for key, method in (("SelOutGap", "selected"), ("OutEntGap", "output_plus_entropy"),
                                 ("OutAllGap", "output_plus_all_layers")):
                 row = rows.loc[(model, where, method)]
