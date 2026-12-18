@@ -1021,3 +1021,71 @@ def test_error_analysis_of_other_answers_is_refused(full_root, edit, message):
     _edit_json(full_root / ERRORS / "error_analysis_meta.json", edit)
     with pytest.raises(ValueError, match=message):
         paper_numbers(full_root)
+
+
+LENGTHS = "results/output_baseline/by_length.csv"
+LENGTH_NAMES = ("LenLongTokens", "QwenLenShortAcc", "QwenLenLongAcc", "QwenLenShortConf", "QwenLenLongConf")
+LONG = ["4", "5", "6", "7", "8+"]
+
+
+def _rows(frame, model, where, tokens=None):
+    """the length rows of one model and question set, or of some of its lengths"""
+    rows = (frame["model"] == model) & (frame["evaluated_on"] == where)
+    if tokens is not None:
+        rows &= frame["tokens"].isin(tokens)
+    return rows
+
+
+def test_the_length_numbers_pool_every_long_answer(full_root):
+    numbers = paper_numbers(full_root)
+    # the 4-token row alone is 23.9% right, so 20.5% means the longer rows are pooled in
+    assert numbers["LenLongTokens"] == "4"
+    assert numbers["QwenLenShortAcc"] == r"51.2\%" and numbers["QwenLenLongAcc"] == r"20.5\%"
+    assert numbers["QwenLenShortConf"] == "0.65" and numbers["QwenLenLongConf"] == "0.73"
+
+
+def test_the_length_numbers_use_the_strict_grade(full_root):
+    before = paper_numbers(full_root)
+    _edit_csv(full_root / LENGTHS, lambda f: f.__setitem__("share_correct_lenient", 0.99))
+    after = paper_numbers(full_root)
+    for name in LENGTH_NAMES:
+        assert after[name] == before[name]
+
+
+def test_the_length_numbers_wait_for_the_output_baseline(full_root):
+    (full_root / OUTPUT).unlink()
+    numbers = paper_numbers(full_root)
+    for name in LENGTH_NAMES:
+        assert numbers[name].startswith(r"\pending{")
+
+
+def test_an_output_baseline_without_its_length_table_is_refused(full_root):
+    (full_root / LENGTHS).unlink()
+    with pytest.raises(ValueError, match="has no by_length.csv"):
+        paper_numbers(full_root)
+
+
+@pytest.mark.parametrize("edit, message", [
+    # smollm2 on natural questions is checked last, so a check that stops early misses it
+    (lambda f: f.drop(f.index[_rows(f, "smollm2", "natural questions")], inplace=True),
+     "no answers by length for smollm2 on natural questions"),
+    (lambda f: f.loc.__setitem__((_rows(f, "qwen", "held-out", ["3"]), "tokens"), "2"),
+     "lists an answer length twice"),
+    (lambda f: f.drop(f.index[_rows(f, "smollm2", "held-out", ["1"])], inplace=True), "needs one-token and long"),
+    (lambda f: f.drop(f.index[_rows(f, "qwen", "natural questions", LONG)], inplace=True), "needs one-token and long"),
+    (lambda f: f.loc.__setitem__((_rows(f, "qwen", "held-out", ["1"]), "n"), 392), "counts 3001 answers"),
+    (lambda f: f.loc.__setitem__((_rows(f, "qwen", "held-out", ["5"]), "n"), 0), "a length without answers"),
+    (lambda f: f.loc.__setitem__((_rows(f, "smollm2", "held-out", ["2"]), "share_correct_strict"), 1.5),
+     "outside 0 to 1"),
+    (lambda f: f.loc.__setitem__((_rows(f, "smollm2", "natural questions", ["8+"]), "mean_confidence"),
+                                 float("nan")), "outside 0 to 1"),
+    # long answers right more often, or held with less confidence, than one-token ones
+    (lambda f: f.loc.__setitem__((_rows(f, "smollm2", "natural questions", ["4"]), "share_correct_strict"), 0.5),
+     "not right less often"),
+    (lambda f: f.loc.__setitem__((_rows(f, "qwen", "natural questions", LONG), "mean_confidence"), 0.4),
+     "not right less often"),
+])
+def test_a_length_table_the_text_cannot_use_is_refused(full_root, edit, message):
+    _edit_csv(full_root / LENGTHS, edit)
+    with pytest.raises(ValueError, match=message):
+        paper_numbers(full_root)
