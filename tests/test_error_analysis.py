@@ -223,14 +223,17 @@ def test_the_committed_review_says_who_did_it():
     assert len(rows) == 20 and rows.question_id.is_unique and rows.correct_strict.eq(0).all()
     # a person read every note after the two model checks
     assert meta["review_status"] == review_counts(rows) == {"ai_checked_twice_human_confirmed": 20}
-    assert rows.review_note.str.contains("not human adjudication").all()
+    # each note says who drafted it and who checked it
+    assert rows.review_note.str.endswith(
+        "Drafted by a language model from the references and checked by an author.").all()
     # two of the 20 strict failures are right answers, and both are high confidence ones
     right = rows[rows.review_note.str.startswith("Likely strict-grading artifact")]
     assert right.question_id.tolist() == ["tc_954", "qg_3921"] and right.quartile.eq(4).all()
     assert rows.review_note.str.startswith("Clear reference mismatch").sum() == 18
     assert "strict failures" in meta["quartile_rule"] and "strict failures" in meta["review_selection"]
-    # the only mention of a person is that none has judged the row
-    assert rows.review_note.str.count("human|person|by hand").eq(1).all()
+    # one note quotes a novel's author, so the check names the phrase
+    assert rows.review_note.str.count("checked by an author").eq(1).all()
+    assert not rows.review_note.str.contains("human|person|by hand").any()
 
 
 def test_the_figure_shows_a_stored_question_without_its_csv_quotes():

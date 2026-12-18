@@ -58,6 +58,8 @@ ERROR_TRAJECTORIES = "error_analysis/example_trajectories.csv"
 # the first words of a review note, before its colon, say what kind of answer it is
 CLEAR_ERROR = "Clear reference mismatch"
 GRADE_ARTIFACT = "Likely strict-grading artifact"
+# a review status that says a person confirmed the note
+CONFIRMED = "human_confirmed"
 # the methods that add earlier layers to the output baseline, and the held-out sets they are compared on
 LAYER_ADDITIONS = ("output_plus_entropy", "output_plus_scalars", "output_plus_all_layers")
 HELD_OUT_SETS = ("held-out", "natural questions")
@@ -134,7 +136,9 @@ def _finite(x: float) -> None:
 def bound(x: float, rounding: str, digits: int = 1) -> str:
     """x rounded toward the bound the text states, down for a minimum and up for a maximum"""
     _finite(x)
-    q = Decimal(repr(float(x))).quantize(Decimal(1).scaleb(-digits), rounding=rounding)
+    # nine places first, so float noise such as 7.000000000000001 cannot move the bound
+    clean = Decimal(repr(float(x))).quantize(Decimal("1e-9"))
+    q = clean.quantize(Decimal(1).scaleb(-digits), rounding=rounding)
     return f"{q:.{digits}f}"
 
 
@@ -999,9 +1003,12 @@ def _review_numbers(review: pd.DataFrame, path: Path) -> dict[str, str]:
     """what the checked notes say about the least and most confident wrong answers"""
     names = ["ErrReviewLowN", "ErrReviewHighN", "ErrReviewHighArtifacts", "ErrReviewLowRiskMin",
              "ErrReviewHighRiskMax"]
-    # the text says a person checked every note, so one that waits for a person fills nothing
-    if review["review_status"].str.contains("human_pending").any():
-        return {n: pending("a person's check of the review notes") for n in names}
+    # the text says a person checked every note, so any other status fills nothing
+    if not review["review_status"].str.endswith(CONFIRMED).all():
+        waiting = {}
+        for name in names:
+            waiting[name] = pending("a person's check of the review notes")
+        return waiting
     kinds = review["review_note"].str.split(":").str[0]
     unknown = sorted(set(kinds) - {CLEAR_ERROR, GRADE_ARTIFACT})
     if unknown:
@@ -1031,7 +1038,8 @@ def _answer_comes_back(path: Path, overturned: pd.Series) -> str:
     run = set(range(int(overturned["answer_run_start"]), int(overturned["answer_run_end"]) + 1))
     later = sorted(held - run)
     # the text names the run and one later layer, so the answer may top no other layer
-    if not run <= held or len(later) != 1 or later[0] < max(run):
+    # a layer next to the run would make it longer than the examples file says
+    if not run <= held or len(later) != 1 or later[0] <= max(run) + 1:
         raise ValueError(f"{path}: the accepted answer tops layers {sorted(held)}, "
                          "the text names its run and one later layer")
     return count(int(later[0]))
@@ -1103,7 +1111,7 @@ def _error_numbers(src: Sources) -> dict[str, str]:
         "ErrHighRisk": dec(high["mean_risk"], 2),
         "ErrReviewCandidates": count(len(review)),
         # the notes are a language model's until a person checks them, and the text has to say how many are
-        "ErrReviewHumanPending": count(int(review["review_status"].str.contains("human_pending").sum())),
+        "ErrReviewHumanPending": count(int((~review["review_status"].str.endswith(CONFIRMED)).sum())),
         "ExEarlyLayer": count(round(early_layer)),
         "ExEarlyConf": dec(cases.loc["early_convergence", "final_conf"], 2),
         "ExLateF": count(float(late["f"])),

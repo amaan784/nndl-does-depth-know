@@ -516,6 +516,13 @@ def _edit_csv(path: Path, edit) -> None:
     frame.to_csv(path, index=False)
 
 
+def _move_june(frame, away: int, to: int) -> None:
+    """the overturned example's accepted answer leaves one layer and tops another"""
+    rows = frame["example"] == "overturned_run"
+    frame.loc[rows & (frame["layer"] == away), "top_token"] = "May"
+    frame.loc[rows & (frame["layer"] == to), "top_token"] = "June"
+
+
 def _edit_main_table(root: Path, model: str, where: str, method: str, column: str, value) -> None:
     """change one cell of the copied main table"""
     def change(table):
@@ -989,12 +996,20 @@ def test_missing_main_table_row_is_refused(full_root):
         paper._more_table_numbers(paper.Sources(full_root))
 
 
-def test_the_review_numbers_wait_for_a_person(full_root):
-    _edit_csv(full_root / ERRORS / "reviewed_errors.csv",
-              lambda f: f.loc.__setitem__((3, "review_status"), "ai_checked_twice_human_pending"))
+# a fresh run writes pending rows without notes, and a status may name no person at all
+@pytest.mark.parametrize("status, note", [
+    ("ai_checked_twice_human_pending", None), ("ai_checked_twice", None), ("pending", ""),
+])
+def test_the_review_numbers_wait_for_a_person(full_root, status, note):
+    def edit(frame):
+        frame.loc[3, "review_status"] = status
+        if note is not None:
+            frame.loc[3, "review_note"] = note
+    _edit_csv(full_root / ERRORS / "reviewed_errors.csv", edit)
     numbers = paper_numbers(full_root)
     assert numbers["ErrReviewHumanPending"] == "1" and numbers["ExOverturnAgain"] == "27"
-    for name in ("ErrReviewLowN", "ErrReviewHighArtifacts", "ErrReviewLowRiskMin", "ErrReviewHighRiskMax"):
+    for name in ("ErrReviewLowN", "ErrReviewHighN", "ErrReviewHighArtifacts", "ErrReviewLowRiskMin",
+                 "ErrReviewHighRiskMax"):
         assert numbers[name].startswith(r"\pending{")
 
 
@@ -1010,6 +1025,8 @@ def test_the_review_percentiles_round_outward(full_root):
     numbers = paper_numbers(full_root)
     assert numbers["ErrReviewLowRiskMin"] == "91.3" and numbers["ErrReviewHighRiskMax"] == "17.7"
     assert paper.bound(17.599999999999998, "ROUND_CEILING") == "17.6" and paper.bound(-0.04, "ROUND_FLOOR") == "-0.1"
+    # float noise just above or below a round value must not move the bound
+    assert paper.bound(100 * 0.07, "ROUND_CEILING") == "7.0" and paper.bound(100 * 0.29, "ROUND_FLOOR") == "29.0"
 
 
 def test_error_numbers_wait_for_the_main_table(full_root):
@@ -1041,6 +1058,9 @@ def test_error_numbers_wait_for_the_main_table(full_root):
         ((f["example"] == "overturned_run") & (f["layer"] == 10), "top_token"), "June"), "one later layer"),
     ("example_trajectories.csv", lambda f: f.loc.__setitem__(
         ((f["example"] == "overturned_run") & (f["layer"] == 23), "top_token"), "May"), "one later layer"),
+    # the one other layer comes before the run, or right after it where it would lengthen the run
+    ("example_trajectories.csv", lambda f: _move_june(f, 27, 10), "one later layer"),
+    ("example_trajectories.csv", lambda f: _move_june(f, 27, 26), "one later layer"),
 ])
 def test_inconsistent_error_analysis_is_refused(full_root, name, edit, message):
     _edit_csv(full_root / ERRORS / name, edit)
