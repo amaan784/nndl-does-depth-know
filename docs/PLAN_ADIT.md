@@ -105,6 +105,11 @@ python scripts/paper_numbers.py write
   - a Natural Questions gain that is not the selected AUROC minus confidence's, or lies outside its interval
   - counts that differ from `transfer_meta.json` or between the models, or a missing meta
   - a model without a selected row
+- The section numbers each print as pending while their file is missing:
+  - The other main-table rows (`\QwenFAUROC`, `\QwenRAUROC`, `\QwenScalarsAUROC`, the attention and MLP entropies, `\SmolEntResidAUROC`, `\QwenScalarsEntResidAUROC`), the range of d, f and r (`\SettleAUROCLow` to `\SettleAUROCHigh`) and the bootstrap (`\BootReplicates`, `\CILevel`). It refuses a row that is missing or repeated, a bootstrap that skipped replicates, and two models bootstrapped differently.
+  - 8-bit on the matched questions (`\MatchedAUROCEightBit`, `\MatchedEightBitGap` and its interval), their accuracy `\MatchedAcc`, and how often each precision keeps the fp16 answer (`\SameAnswerEightBit`, `\SameAnswerFourBit`). It refuses precisions compared on different matched questions, right and wrong counts that do not add up, and a same-answer share that does not fit its count.
+  - How often adding earlier layers to the output baseline clearly helps or hurts on TriviaQA test and Natural Questions: `\LayerAddN`, `\LayerAddGains`, `\LayerAddLosses` under the strict grade and the fixed penalty, and `\LayerAddAllN`, `\LayerAddAllGains`, `\LayerAddAllLosses` over both grades and both penalty rules. A clear gain is an interval above zero. It refuses a repeated setting, a missing gap, a gap outside its interval and a strict fixed-penalty count other than 12.
+  - The error analysis (`\ErrN`, the quartile confidence bounds, mean d, f and risk in the lowest and highest quartile, `\ErrReviewN`, and the `\Ex...` numbers of the three example traces). It refuses an analysis of another model, grade or detector than the main table's, a wrong-answer count that differs from it, quartiles that do not hold every wrong answer or are out of order, repeated reviewed cases, a missing example, and an example depth or run that does not fit the layer count.
 
 ## Tuned lens
 
