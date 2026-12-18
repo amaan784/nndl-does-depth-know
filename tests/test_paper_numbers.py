@@ -1024,7 +1024,8 @@ def test_error_analysis_of_other_answers_is_refused(full_root, edit, message):
 
 
 LENGTHS = "results/output_baseline/by_length.csv"
-LENGTH_NAMES = ("LenLongTokens", "QwenLenShortAcc", "QwenLenLongAcc", "QwenLenShortConf", "QwenLenLongConf")
+LENGTH_NAMES = ("LenLongTokens", "QwenLenShortN", "QwenLenLongN", "QwenLenShortAcc", "QwenLenLongAcc",
+                "QwenLenShortConf", "QwenLenLongConf")
 LONG = ["4", "5", "6", "7", "8+"]
 
 
@@ -1036,10 +1037,28 @@ def _rows(frame, model, where, tokens=None):
     return rows
 
 
+def _move_right_answers(frame, model, where, away, to):
+    """every right answer of one length moves to another, so the total stays the output baseline's"""
+    source = _rows(frame, model, where, [away])
+    target = _rows(frame, model, where, [to])
+    moved = (frame.loc[source, "n"] * frame.loc[source, "share_correct_strict"]).round().sum()
+    frame.loc[source, "share_correct_strict"] = 0.0
+    right = frame.loc[target, "n"] * frame.loc[target, "share_correct_strict"] + moved
+    frame.loc[target, "share_correct_strict"] = right / frame.loc[target, "n"]
+
+
+def _swap_grades(frame):
+    """the strict and lenient shares trade places"""
+    strict = frame["share_correct_strict"].copy()
+    frame["share_correct_strict"] = frame["share_correct_lenient"]
+    frame["share_correct_lenient"] = strict
+
+
 def test_the_length_numbers_pool_every_long_answer(full_root):
     numbers = paper_numbers(full_root)
     # the 4-token row alone is 23.9% right, so 20.5% means the longer rows are pooled in
     assert numbers["LenLongTokens"] == "4"
+    assert numbers["QwenLenShortN"] == "391" and numbers["QwenLenLongN"] == "865"
     assert numbers["QwenLenShortAcc"] == r"51.2\%" and numbers["QwenLenLongAcc"] == r"20.5\%"
     assert numbers["QwenLenShortConf"] == "0.65" and numbers["QwenLenLongConf"] == "0.73"
 
@@ -1079,10 +1098,17 @@ def test_an_output_baseline_without_its_length_table_is_refused(full_root):
      "outside 0 to 1"),
     (lambda f: f.loc.__setitem__((_rows(f, "smollm2", "natural questions", ["8+"]), "mean_confidence"),
                                  float("nan")), "outside 0 to 1"),
-    # long answers right more often, or held with less confidence, than one-token ones
+    # shares that do not give the output baseline's strict count of right answers
     (lambda f: f.loc.__setitem__((_rows(f, "smollm2", "natural questions", ["4"]), "share_correct_strict"), 0.5),
-     "not right less often"),
+     "right answers, the output baseline"),
+    (_swap_grades, "right answers, the output baseline"),
+    (lambda f: f.loc.__setitem__((_rows(f, "qwen", "held-out", ["2"]), "share_correct_strict"), 0.3642),
+     "not a whole number of answers"),
+    # long answers right more often, held with less confidence, or as confident once printed
+    (lambda f: _move_right_answers(f, "smollm2", "natural questions", "1", "4"), "not right less often"),
     (lambda f: f.loc.__setitem__((_rows(f, "qwen", "natural questions", LONG), "mean_confidence"), 0.4),
+     "not right less often"),
+    (lambda f: f.loc.__setitem__((_rows(f, "qwen", "held-out", LONG), "mean_confidence"), 0.649),
      "not right less often"),
 ])
 def test_a_length_table_the_text_cannot_use_is_refused(full_root, edit, message):

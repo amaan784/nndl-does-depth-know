@@ -662,8 +662,9 @@ def output_baseline_problems(src: Sources) -> list[str]:
 
 
 def _length_numbers(src: Sources) -> dict[str, str]:
-    """How often one-token and long answers are right and how confident the model is in them."""
-    names = ["LenLongTokens", "QwenLenShortAcc", "QwenLenLongAcc", "QwenLenShortConf", "QwenLenLongConf"]
+    """How many one-token and long answers there are, how often they are right and their mean final confidence."""
+    names = ["LenLongTokens", "QwenLenShortN", "QwenLenLongN", "QwenLenShortAcc", "QwenLenLongAcc",
+             "QwenLenShortConf", "QwenLenLongConf"]
     path = src.results / OUTPUT_BY_LENGTH
     # the sources check refuses an output baseline without this table
     if not (src.results / OUTPUT_BASELINE).exists():
@@ -693,26 +694,41 @@ def _length_numbers(src: Sources) -> dict[str, str]:
             if len(short) != 1 or long.empty:
                 raise ValueError(f"{path}: {model} on {where} needs one-token and long answers")
             # every answer of the run has a length, so the counts add up to the output baseline's
-            expected = set(sizes.loc[(sizes["model"] == model) & (sizes["evaluated_on"] == where), "n"])
+            rows = sizes[(sizes["model"] == model) & (sizes["evaluated_on"] == where)]
             total = int(group["n"].sum())
-            if expected != {total}:
+            if set(rows["n"]) != {total}:
                 raise ValueError(f"{path}: {model} on {where} counts {total} answers, "
+                                 f"the output baseline table {sorted(set(rows['n']))}")
+            # so do the right answers, which ties the shares to the strict grade
+            right = group["n"] * group["share_correct_strict"]
+            if not ((right - right.round()).abs() < 1e-6).all():
+                raise ValueError(f"{path}: {model} on {where} has a share that is not a whole number of answers")
+            strict = rows[rows["label"] == "correct_strict"]
+            expected = set(strict["n"] - strict["n_wrong"])
+            if expected != {int(round(right.sum()))}:
+                raise ValueError(f"{path}: {model} on {where} has {int(round(right.sum()))} right answers, "
                                  f"the output baseline table {sorted(expected)}")
-            weights = long["n"] / long["n"].sum()
+            long_n = int(long["n"].sum())
             values = {
+                "ShortN": int(short["n"].iloc[0]),
+                "LongN": long_n,
                 "ShortAcc": float(short["share_correct_strict"].iloc[0]),
-                "LongAcc": float((weights * long["share_correct_strict"]).sum()),
+                "LongAcc": float((long["n"] * long["share_correct_strict"]).sum() / long_n),
                 "ShortConf": float(short["mean_confidence"].iloc[0]),
-                "LongConf": float((weights * long["mean_confidence"]).sum()),
+                "LongConf": float((long["n"] * long["mean_confidence"]).sum() / long_n),
             }
-            # the text says long answers are right less often with more confidence in every case
-            if not (values["LongAcc"] < values["ShortAcc"] and values["LongConf"] > values["ShortConf"]):
+            # the text says this of every case, so compare as printed and let no tie pass
+            less_often = _rounded(100 * values["LongAcc"], 1) < _rounded(100 * values["ShortAcc"], 1)
+            more_confident = _rounded(values["LongConf"], 2) > _rounded(values["ShortConf"], 2)
+            if not (less_often and more_confident):
                 raise ValueError(f"{path}: long answers by {model} on {where} are not right less often "
-                                 "with more confidence, which the text says of every model and dataset")
+                                 "with a higher mean final confidence, which the text says of every model and dataset")
             found[(model, where)] = values
     qwen = found[(MAIN_TABLE_MODEL["Qwen"], "held-out")]
     return {
         "LenLongTokens": count(LONG_ANSWER_TOKENS),
+        "QwenLenShortN": count(qwen["ShortN"]),
+        "QwenLenLongN": count(qwen["LongN"]),
         "QwenLenShortAcc": pct(qwen["ShortAcc"]),
         "QwenLenLongAcc": pct(qwen["LongAcc"]),
         "QwenLenShortConf": dec(qwen["ShortConf"], 2),
